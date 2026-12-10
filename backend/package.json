@@ -7,7 +7,9 @@
   "type": "commonjs",
   "main": "server.js",
   "scripts": {
-    "dev": "npx nodemon server.js"
+    "dev": "npx nodemon server.js",
+    "db:migrate": "node migrations/run.js",
+    "test": "node --test"
   },
   "dependencies": {
     "dotenv": "^18.0.10",

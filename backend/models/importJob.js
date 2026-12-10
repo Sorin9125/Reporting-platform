@@ -1,0 +1,29 @@
+const {DataTypes} = require("sequelize");
+const db = require("../config/db");
+
+const importJobModel = db.define("import_jobs", {
+    id: { primaryKey: true, type: DataTypes.INTEGER, autoIncrement: true },
+    userId: { type: DataTypes.INTEGER, allowNull: false },
+    fileHash: {
+        type: DataTypes.STRING(64),
+        allowNull: false,
+        validate: { is: /^[a-f0-9]{64}$/ },
+    },
+    status: {
+        type: DataTypes.STRING,
+        allowNull: false,
+        defaultValue: "queued",
+        validate: { isIn: [["queued", "processing", "completed", "partial", "failed"]] },
+    },
+    totalRows: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0, validate: { min: 0 } },
+    importedRowCount: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0, validate: { min: 0 } },
+    errorRowCount: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0, validate: { min: 0 } },
+}, {
+    freezeTableName: true,
+    indexes: [
+        { unique: true, fields: ["userId", "fileHash"] },
+        { fields: ["userId", "status"] },
+    ],
+});
+
+module.exports = importJobModel;
