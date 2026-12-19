@@ -1,4 +1,4 @@
-const {userModel} = require("../models");
+import { userModel } from "../models/index.js";
 
 const userController = {
     getAllUsers: async (req, res) => {
@@ -18,4 +18,4 @@ const userController = {
     }
 }
 
-module.exports = userController;
+export default userController;

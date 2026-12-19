@@ -1,9 +1,10 @@
-const fs = require("node:fs");
-const path = require("node:path");
-const { DataTypes, QueryTypes } = require("sequelize");
-const db = require("../config/db");
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { DataTypes, QueryTypes } from "sequelize";
+import db from "../config/db.js";
 
-const migrationsDirectory = __dirname;
+const migrationsDirectory = import.meta.dirname;
 const metadataTable = "SequelizeMeta";
 
 async function runMigrations() {
@@ -24,7 +25,7 @@ async function runMigrations() {
     for (const migrationFile of migrationFiles) {
         if (applied.has(migrationFile)) continue;
 
-        const migration = require(path.join(migrationsDirectory, migrationFile));
+        const { default: migration } = await import(pathToFileURL(path.join(migrationsDirectory, migrationFile)).href);
         await db.transaction(async (transaction) => {
             await migration.up({ sequelize: db, transaction });
             await queryInterface.insert(null, metadataTable, { name: migrationFile }, { transaction });

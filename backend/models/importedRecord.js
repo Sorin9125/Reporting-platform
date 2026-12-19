@@ -1,5 +1,5 @@
-const {DataTypes} = require("sequelize");
-const db = require("../config/db");
+import { DataTypes } from "sequelize";
+import db from "../config/db.js";
 
 const importedRecordModel = db.define("imported_records", {
     id: { primaryKey: true, type: DataTypes.INTEGER, autoIncrement: true },
@@ -21,4 +21,4 @@ const importedRecordModel = db.define("imported_records", {
     indexes: [{ unique: true, fields: ["importJobId", "sourceRowNumber"] }],
 });
 
-module.exports = importedRecordModel;
+export default importedRecordModel;

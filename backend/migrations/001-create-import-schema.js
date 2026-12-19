@@ -1,4 +1,4 @@
-const { QueryTypes } = require("sequelize");
+import { QueryTypes } from "sequelize";
 
 const TABLES = {
     users: "users",
@@ -121,7 +121,7 @@ async function createTables(sequelize, transaction) {
     `, { transaction });
 }
 
-module.exports = {
+export default {
     async up({ sequelize, transaction }) {
         if (await tableExists(sequelize, TABLES.users, transaction)) {
             const columns = await sequelize.getQueryInterface().describeTable(TABLES.users, { transaction });

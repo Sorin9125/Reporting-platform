@@ -1,8 +1,9 @@
-const express = require("express");
+import express from "express";
+import { reportController } from "../controllers/index.js";
+
 const router = express.Router();
-const { reportController } = require("../controllers");
 
 router.get("/aggregates", reportController.getAggregates);
 router.get("/export", reportController.exportReport);
 
-module.exports = router;
+export default router;

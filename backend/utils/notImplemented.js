@@ -10,4 +10,4 @@ const notImplemented = (res, task) => {
     });
 };
 
-module.exports = notImplemented;
+export default notImplemented;

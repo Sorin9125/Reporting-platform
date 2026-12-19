@@ -31,7 +31,7 @@ flowchart LR
 | **Express API** (`backend/routes`, `backend/controllers`) | Authentication, authorization, input validation, accepting uploads, read-only queries (paginated lists, aggregates, export). Never processes CSV rows inside an HTTP request. |
 | **Import worker** (planned, M2.4) | Runs in the same Node process but outside the request cycle. Claims `queued` jobs from the database, streams the CSV, validates rows, calls the enrichment service, writes records/errors in batches, and moves the job to a final state. |
 | **SQLite via Sequelize** (`backend/models`, `backend/config/db.js`) | Persistent state, including the job queue itself (the `import_jobs` table). Integrity rules are enforced by constraints and triggers, not only in JavaScript. |
-| **Upload storage** (planned, M2.2) | Uploaded files are written to `backend/uploads/<sha256>.csv`, outside the database, so 100k-row files never sit in memory or in a DB column. |
+| **Upload storage** (`backend/middleware/csvUpload.js`, M2.2) | Uploaded files are streamed to `backend/uploads/<sha256>.csv` (`UPLOAD_DIR`), outside the database, so 100k-row files never sit in memory or in a DB column. Identical content always maps to the same file, which is never deleted by the API because an existing job may need it. |
 | **Enrichment service** (planned, M2.3) | External validation/enrichment API. A local deterministic simulator is used for development and tests (see §6). |
 
 ### 1.1 Main flow: upload → asynchronous processing → status
@@ -103,7 +103,7 @@ The API below exposes some fields that M1.2 does not have yet. They will be adde
 
 | Column on `import_jobs` | Added by | Purpose |
 |---|---|---|
-| `originalFilename` | M2.2 | Show the uploaded file's name in the history. |
+| `originalFilename` | M2.2 (done, migration `002`) | Show the uploaded file's name in the history. Nullable, 1–255 chars. |
 | `failureReason` | M2.4 / M2.5 | Why a job ended `failed` (e.g. `INVALID_HEADER`, `ERROR_THRESHOLD_EXCEEDED`, `ENRICHMENT_UNAVAILABLE`, `WORKER_INTERRUPTED`). |
 | `startedAt`, `finishedAt` | M2.4 | Timing shown in the UI and used in capacity measurements. |
 | `lockedBy`, `heartbeatAt` | M2.6 | Worker lock and heartbeat for crash recovery (ASY). |
@@ -130,6 +130,7 @@ Until then, responses simply omit those fields.
   - **`admin`**: everything a user can do, plus read access to **all** users' imports and the user list.
 - **Object-level checks:** every `/api/imports/:id/...` request loads the job and checks `job.userId === token.sub` (or role `admin`). For a job owned by someone else the API answers **404**, not 403, so it does not reveal that the job exists.
 - Passwords are hashed (bcrypt/argon2, decided in M2.1); `passwordHash` is never returned in any response or log.
+- **Temporary stand-in until M2.1 is merged:** `backend/middleware/devAuth.js` sets `req.user = { id, role }` from an `X-Dev-User-Id` header naming an existing user. It answers `401 UNAUTHENTICATED` when the header is missing/unknown and is always refused when `NODE_ENV=production`. M2.1 replaces it with the JWT middleware that sets the same `req.user` shape.
 - **CORS:** only the SPA origin (`CORS_ORIGIN`, default `http://localhost:5173` for Vite dev) is allowed. Tokens travel in the `Authorization` header, not in cookies, so no CSRF token is needed.
 
 ### 3.3 Error format
@@ -206,7 +207,7 @@ Legend for **Access**: `public` = no token; `user` = any logged-in user, own dat
 | GET | `/api/reports/export` | user / admin | Streamed CSV/JSON export | M3.2 |
 | GET | `/api/users` | admin | List users | M2.1 |
 
-**Skeleton status:** every endpoint above except `/api/users` is already wired in `backend/routes` → `backend/controllers` (`auth`, `import`, `report`) and answers `501 NOT_IMPLEMENTED` until its task replaces the controller body. `backend/tests/routes.test.js` checks the wiring. `/api/users` stays on the existing `/api/user` route until M2.1 renames it.
+**Skeleton status:** every endpoint above except `/api/users` is already wired in `backend/routes` → `backend/controllers` (`auth`, `import`, `report`). `POST /api/imports` and a basic `GET /api/imports` are implemented (M2.2); the others answer `501 NOT_IMPLEMENTED` until their task replaces the controller body. `backend/tests/routes.test.js` checks the wiring. `/api/users` stays on the existing `/api/user` route until M2.1 renames it.
 
 ### 4.2 Auth
 
@@ -243,7 +244,7 @@ Legend for **Access**: `public` = no token; `user` = any logged-in user, own dat
 - Request: `multipart/form-data` with one field **`file`** (the CSV).
 - What the API does, inside the request:
   1. Streams the file to `uploads/` while computing its **SHA-256** (the file is never fully loaded into memory).
-  2. Cheap checks only: non-empty, `.csv` / `text/csv`, size ≤ `MAX_UPLOAD_MB`.
+  2. Cheap checks only: non-empty, `.csv` extension with a CSV-like MIME type (`text/csv`, `application/csv`, `text/plain`, `application/vnd.ms-excel` or `application/octet-stream`, since browsers differ), size ≤ `MAX_UPLOAD_MB`. The response is sent only after the whole body has been read; a rejected upload leaves no file behind.
   3. Inserts an `import_jobs` row with `status = 'queued'`. The DB constraint `UNIQUE(userId, fileHash)` decides whether this is a duplicate, so two simultaneous uploads of the same file cannot both succeed.
 - Row validation, header validation and counting happen later in the worker, not here.
 
@@ -251,7 +252,7 @@ Responses:
 
 - `202 Accepted`, header `Location: /api/imports/42`
   ```json
-  { "id": 42, "status": "queued", "fileHash": "9f86d0...0f00a08", "createdAt": "2026-12-18T10:00:00.000Z" }
+  { "id": 42, "status": "queued", "fileHash": "9f86d0...0f00a08", "originalFilename": "november.csv", "createdAt": "2026-12-18T10:00:00.000Z" }
   ```
 - `409 DUPLICATE_IMPORT`: the same user already uploaded a file with identical content. The existing job is returned so the SPA can link to it:
   ```json
@@ -262,6 +263,8 @@ Responses:
 Idempotency is **per user**: two different users may import the same file (the constraint is on `(userId, fileHash)`).
 
 #### `GET /api/imports`: import history
+
+> **Implemented so far (M2.2):** the caller's own jobs, `page`/`pageSize`, newest first (`createdAt` DESC, then `id` DESC). The filters, `sort`, and admin `userId` below are added in M3.1.
 
 | Query param | Values | Notes |
 |---|---|---|
@@ -277,7 +280,7 @@ Idempotency is **per user**: two different users may import the same file (the c
 {
   "data": [
     {
-      "id": 42, "userId": 7, "fileHash": "9f86d0...0f00a08", "status": "partial",
+      "id": 42, "userId": 7, "fileHash": "9f86d0...0f00a08", "originalFilename": "november.csv", "status": "partial",
       "totalRows": 100000, "importedRowCount": 99820, "errorRowCount": 180,
       "createdAt": "2026-12-18T10:00:00.000Z", "updatedAt": "2026-12-18T10:01:12.000Z"
     }
@@ -517,14 +520,14 @@ X-Signature: sha256=<hex HMAC-SHA256 of the raw body using NOTIFY_WEBHOOK_SECRET
 
 ## 7. Configuration
 
-Environment variables introduced by this design (to be added to `.env.example` by the tasks that implement them; existing ones: `PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_STORAGE`):
+Environment variables introduced by this design (added to `backend/.env.example` by the tasks that implement them; existing ones: `PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_STORAGE`):
 
 | Variable | Default | Used by |
 |---|---|---|
 | `JWT_SECRET` | none (required) | auth (M2.1) |
 | `JWT_EXPIRES_IN` | `1h` | auth (M2.1) |
 | `CORS_ORIGIN` | `http://localhost:5173` | API |
-| `UPLOAD_DIR` | `./uploads` | upload + worker (M2.2) |
+| `UPLOAD_DIR` | `./uploads` (relative to `backend/`) | upload + worker (M2.2) |
 | `MAX_UPLOAD_MB` | `50` | upload (M2.2) |
 | `WORKER_POLL_MS` | `2000` | worker (M2.4) |
 | `WORKER_BATCH_SIZE` | `1000` | worker (M2.4) |

@@ -1,21 +1,18 @@
-const { before, after, test } = require("node:test");
-const assert = require("node:assert/strict");
-const { ValidationError, UniqueConstraintError } = require("sequelize");
-
-process.env.DB_NAME = "reporting_platform_test";
-process.env.DB_USER = "";
-process.env.DB_PASSWORD = "";
-process.env.DB_STORAGE = ":memory:";
-
-const db = require("../config/db");
-db.options.logging = false;
-const {
+import "./testEnv.js";
+import { before, after, test } from "node:test";
+import assert from "node:assert/strict";
+import { ValidationError, UniqueConstraintError } from "sequelize";
+import db from "../config/db.js";
+import {
     userModel,
     importJobModel,
     importedRecordModel,
     rowErrorModel,
-} = require("../models");
-const migration = require("../migrations/001-create-import-schema");
+} from "../models/index.js";
+import migration from "../migrations/001-create-import-schema.js";
+import addOriginalFilename from "../migrations/002-add-import-original-filename.js";
+
+db.options.logging = false;
 
 let sequence = 0;
 const nextKey = () => `test-${++sequence}`;
@@ -44,7 +41,10 @@ const isDatabaseConstraintError = (error) =>
     error.name === "SequelizeForeignKeyConstraintError";
 
 before(async () => {
-    await db.transaction((transaction) => migration.up({ sequelize: db, transaction }));
+    await db.transaction(async (transaction) => {
+        await migration.up({ sequelize: db, transaction });
+        await addOriginalFilename.up({ sequelize: db, transaction });
+    });
 });
 
 after(async () => {

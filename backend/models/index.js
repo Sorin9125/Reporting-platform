@@ -1,7 +1,7 @@
-const userModel = require("./user");
-const importJobModel = require("./importJob");
-const importedRecordModel = require("./importedRecord");
-const rowErrorModel = require("./rowError");
+import userModel from "./user.js";
+import importJobModel from "./importJob.js";
+import importedRecordModel from "./importedRecord.js";
+import rowErrorModel from "./rowError.js";
 
 userModel.hasMany(importJobModel, {
     as: "importJobs",
@@ -31,7 +31,7 @@ rowErrorModel.belongsTo(importJobModel, {
     foreignKey: { name: "importJobId", allowNull: false },
 });
 
-module.exports = {
+export {
     userModel,
     importJobModel,
     importedRecordModel,

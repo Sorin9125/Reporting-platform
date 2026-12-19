@@ -1,11 +1,14 @@
-const express = require("express");
-const router = express.Router();
-const { importController } = require("../controllers");
+import express from "express";
+import { importController } from "../controllers/index.js";
+import authenticate from "../middleware/devAuth.js";
+import csvUpload from "../middleware/csvUpload.js";
 
-router.post("", importController.uploadImport);
-router.get("", importController.getAllImports);
+const router = express.Router();
+
+router.post("", authenticate, csvUpload, importController.uploadImport);
+router.get("", authenticate, importController.getAllImports);
 router.get("/:id", importController.getImportById);
 router.get("/:id/records", importController.getImportRecords);
 router.get("/:id/errors", importController.getImportErrors);
 
-module.exports = router;
+export default router;

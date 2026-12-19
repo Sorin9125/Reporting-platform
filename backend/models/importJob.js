@@ -1,5 +1,5 @@
-const {DataTypes} = require("sequelize");
-const db = require("../config/db");
+import { DataTypes } from "sequelize";
+import db from "../config/db.js";
 
 const importJobModel = db.define("import_jobs", {
     id: { primaryKey: true, type: DataTypes.INTEGER, autoIncrement: true },
@@ -8,6 +8,11 @@ const importJobModel = db.define("import_jobs", {
         type: DataTypes.STRING(64),
         allowNull: false,
         validate: { is: /^[a-f0-9]{64}$/ },
+    },
+    originalFilename: {
+        type: DataTypes.STRING(255),
+        allowNull: true,
+        validate: { len: [1, 255] },
     },
     status: {
         type: DataTypes.STRING,
@@ -26,4 +31,4 @@ const importJobModel = db.define("import_jobs", {
     ],
 });
 
-module.exports = importJobModel;
+export default importJobModel;

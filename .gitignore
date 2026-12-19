@@ -156,5 +156,8 @@ vite.config.ts.timestamp-*
 .nx/workspace-data
 .nx/migrate-runs
 
+# Uploaded CSV files (M2.2)
+backend/uploads/
+
 # Database
 db.sqlite
