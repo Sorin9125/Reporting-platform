@@ -158,6 +158,7 @@ Every error response has the same shape:
 | 413 | `FILE_TOO_LARGE` | Upload exceeds `MAX_UPLOAD_MB`. |
 | 415 | `UNSUPPORTED_FILE_TYPE` | Upload is not a `.csv` / `text/csv` file. |
 | 500 | `INTERNAL_ERROR` | Unexpected server error. |
+| 501 | `NOT_IMPLEMENTED` | Endpoint is routed but its task is not done yet; `details.task` names the task (temporary, see §4.1). |
 
 ### 3.4 Pagination, filtering and sorting
 
@@ -204,6 +205,8 @@ Legend for **Access**: `public` = no token; `user` = any logged-in user, own dat
 | GET | `/api/reports/aggregates` | user / admin | Grouped totals for charts | M3.2 |
 | GET | `/api/reports/export` | user / admin | Streamed CSV/JSON export | M3.2 |
 | GET | `/api/users` | admin | List users | M2.1 |
+
+**Skeleton status:** every endpoint above except `/api/users` is already wired in `backend/routes` → `backend/controllers` (`auth`, `import`, `report`) and answers `501 NOT_IMPLEMENTED` until its task replaces the controller body. `backend/tests/routes.test.js` checks the wiring. `/api/users` stays on the existing `/api/user` route until M2.1 renames it.
 
 ### 4.2 Auth
 
