@@ -1,5 +1,5 @@
-const {DataTypes} = require("sequelize");
-const db = require("../config/db");
+import { DataTypes } from "sequelize";
+import db from "../config/db.js";
 
 const rowErrorModel = db.define("row_errors", {
     id: { primaryKey: true, type: DataTypes.INTEGER, autoIncrement: true },
@@ -21,4 +21,4 @@ const rowErrorModel = db.define("row_errors", {
     indexes: [{ unique: true, fields: ["importJobId", "sourceRowNumber"] }],
 });
 
-module.exports = rowErrorModel;
+export default rowErrorModel;

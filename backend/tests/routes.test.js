@@ -1,23 +1,17 @@
-const { before, after, test } = require("node:test");
-const assert = require("node:assert/strict");
-const express = require("express");
+import "./testEnv.js";
+import { before, after, test } from "node:test";
+import assert from "node:assert/strict";
+import express from "express";
+import db from "../config/db.js";
+import router from "../routes/index.js";
 
-process.env.DB_NAME = "reporting_platform_test";
-process.env.DB_USER = "";
-process.env.DB_PASSWORD = "";
-process.env.DB_STORAGE = ":memory:";
-
-const db = require("../config/db");
 db.options.logging = false;
-const router = require("../routes");
 
 // Endpoints from docs/architecture.md §4.1 that are still placeholders.
 const placeholderEndpoints = [
     { method: "POST", path: "/api/auth/register", task: "M2.1" },
     { method: "POST", path: "/api/auth/login", task: "M2.1" },
     { method: "GET", path: "/api/auth/me", task: "M2.1" },
-    { method: "POST", path: "/api/imports", task: "M2.2" },
-    { method: "GET", path: "/api/imports", task: "M2.2" },
     { method: "GET", path: "/api/imports/42", task: "M2.4" },
     { method: "GET", path: "/api/imports/42/records", task: "M3.1" },
     { method: "GET", path: "/api/imports/42/errors", task: "M2.5" },

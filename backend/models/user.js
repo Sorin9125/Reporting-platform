@@ -1,5 +1,5 @@
-const {DataTypes} = require("sequelize");
-const db = require("../config/db");
+import { DataTypes } from "sequelize";
+import db from "../config/db.js";
 
 const userModel = db.define("users", {
     id: {
@@ -31,4 +31,4 @@ const userModel = db.define("users", {
     freezeTableName: true,
 });
 
-module.exports = userModel;
+export default userModel;

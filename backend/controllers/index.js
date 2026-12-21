@@ -1,9 +1,9 @@
-const userController = require("./user");
-const authController = require("./auth");
-const importController = require("./import");
-const reportController = require("./report");
+import userController from "./user.js";
+import authController from "./auth.js";
+import importController from "./import.js";
+import reportController from "./report.js";
 
-module.exports = {
+export {
     userController,
     authController,
     importController,

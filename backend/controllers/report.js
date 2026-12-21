@@ -1,4 +1,4 @@
-const notImplemented = require("../utils/notImplemented");
+import notImplemented from "../utils/notImplemented.js";
 
 // Contract: docs/architecture.md §4.4
 const reportController = {
@@ -10,4 +10,4 @@ const reportController = {
     },
 }
 
-module.exports = reportController;
+export default reportController;

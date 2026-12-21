@@ -1,9 +1,10 @@
-const express = require("express");
-const dotenv = require("dotenv");
+import express from "express";
+import dotenv from "dotenv";
+import router from "./routes/index.js";
+
 dotenv.config();
 const app = express();
 app.disable("x-powered-by");
-const router = require("./routes");
 
 const port = process.env.PORT;
 

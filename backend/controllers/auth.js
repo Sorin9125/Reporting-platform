@@ -1,4 +1,4 @@
-const notImplemented = require("../utils/notImplemented");
+import notImplemented from "../utils/notImplemented.js";
 
 // Contract: docs/architecture.md §4.2
 const authController = {
@@ -13,4 +13,4 @@ const authController = {
     },
 }
 
-module.exports = authController;
+export default authController;
