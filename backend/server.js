@@ -1,16 +1,8 @@
-import express from "express";
-import dotenv from "dotenv";
-import router from "./routes/index.js";
+﻿import app from "./app.js";
 
-dotenv.config();
-const app = express();
-app.disable("x-powered-by");
+const port = Number(process.env.PORT ?? 3000);
+const host = process.env.HOST ?? "127.0.0.1";
 
-const port = process.env.PORT;
-
-
-app.use("/api", router);
-
-app.listen(port, () => {
-    console.log(`Server started on http://localhost:${port}`);
+app.listen(port, host, () => {
+    console.log(`Reporting Platform API listening at http://${host}:${port}`);
 });
