@@ -161,3 +161,6 @@ backend/uploads/
 
 # Database
 db.sqlite
+
+# IDE settings
+.idea
