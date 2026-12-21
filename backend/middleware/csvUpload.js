@@ -130,7 +130,7 @@ const csvUpload = (req, res, next) => {
         fail(400, "VALIDATION_FAILED", "Malformed multipart request");
         req.unpipe(parser);
         req.resume();
-        finish();
+        void finish();
     });
     req.on("close", () => {
         if (req.complete) return;
@@ -138,7 +138,7 @@ const csvUpload = (req, res, next) => {
         clientGone = true;
         finished = true;
         parser.destroy();
-        fileWork.finally(() => removeFile(tempPath));
+        void fileWork.finally(() => removeFile(tempPath));
     });
 
     req.pipe(parser);

@@ -48,9 +48,9 @@ const sendDuplicateImport = async (res, userId, fileHash) => {
     }
 };
 
-const parsePositiveInt =(value, defaultValue) => {
+const parsePositiveInt = (value, defaultValue) => {
     if (value === undefined) return defaultValue;
-    return /^[1-9]\d*$/.test(value) ? Number(value) : NaN;
+    return /^[1-9]\d*$/.test(value) ? Number(value) : Number.NaN;
 };
 
 // Contract: docs/architecture.md §4.3
