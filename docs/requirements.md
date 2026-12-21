@@ -1,7 +1,7 @@
 # Product Requirements and Domain Rules
 
 > Task **M1.1** (M1 — Analysis & Design). Status: **approved baseline**.
-> Related: [`README.md`](../README.md), [`00-general-specifications.md`](../00-general-specifications.md), [`01-architectural-challenges.md`](../01-architectural-challenges.md), and [`architecture.md`](architecture.md).
+> Related: [`README.md`](../README.md), [`../00-general-specifications.md`](../00-general-specifications.md), [`../01-architectural-challenges.md`](../01-architectural-challenges.md), and [`architecture.md`](architecture.md).
 
 ## 1. Goal
 

@@ -1,7 +1,7 @@
 # Architecture, REST API & External Contract
 
 > Task **M1.3** (M1 — Analysis & Design). Status: **draft for review**.
-> Related: [`README.md`](../README.md) (topic sheet), [`00-general-specifications.md`](../00-general-specifications.md), [`01-architectural-challenges.md`](../01-architectural-challenges.md).
+> Related: [`README.md`](../README.md) (topic sheet), [`../00-general-specifications.md`](../00-general-specifications.md), [`../01-architectural-challenges.md`](../01-architectural-challenges.md).
 > Schema source of truth: [`backend/migrations/001-create-import-schema.js`](../backend/migrations/001-create-import-schema.js) (M1.2).
 
 This document describes how the platform is put together, the HTTP API the SPA (and tests) use, and the contract with the external enrichment / notification service. Items marked **(planned)** do not exist in the code yet and name the task that will add them.
@@ -176,7 +176,7 @@ Two pagination styles are used, chosen per collection size (the trade-off is rec
 **Cursor (keyset) pagination**: for large collections (records and row errors, up to 100k+ rows per job).
 
 - Query: `limit` (default `50`, max `500`), `cursor` (opaque string from the previous response; omit for the first page).
-- The cursor is base64url-encoded JSON holding the last row's sort value and `id`, e.g. `{"v":"2026-11-03","id":1234}`. The next page is fetched with `WHERE (sortKey, id) > (:v, :id) ORDER BY sortKey, id LIMIT :limit + 1`, so the database never scans or skips earlier rows.
+- The cursor is base64url-encoded JSON holding the last row's sort value and `id`, e.g. `{"v":"2026-11-03","id":1234}`. The next page uses a keyset predicate and matching `ORDER BY` over the allowlisted sort field plus `id`: ascending uses `>` and descending uses `<` for the tuple comparison. Fetch `:limit + 1` rows to determine whether another page exists. This avoids walking past all earlier rows on deep pages.
 - Response:
   ```json
   { "data": [ ... ], "pagination": { "limit": 50, "nextCursor": "eyJ2Ijo...", "hasMore": true } }
