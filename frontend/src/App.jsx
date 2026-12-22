@@ -60,7 +60,7 @@ function AuthPage({ mode }) {
     try {
       if (isRegister) await register(form.firstName, form.email, form.password);
       await login(form.email, form.password);
-      navigate("/imports", { replace: true });
+      void navigate("/imports", { replace: true });
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -80,7 +80,7 @@ function AuthPage({ mode }) {
           <label>Email<input type="email" autoComplete="email" required maxLength={254} value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} /></label>
           <label>Password<input type="password" autoComplete={isRegister ? "new-password" : "current-password"} required minLength={isRegister ? 8 : undefined} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} /></label>
           {error && <p className="form-error" role="alert">{error}</p>}
-          <button className="primary-button" disabled={busy}>{busy ? "Please wait…" : isRegister ? "Create account" : "Sign in"}</button>
+          <button type="submit" className="primary-button" disabled={busy}>{busy ? "Please wait…" : isRegister ? "Create account" : "Sign in"}</button>
         </form>
         <p className="auth-switch">{isRegister ? "Already have an account?" : "New to the platform?"} <NavLink to={isRegister ? "/login" : "/register"}>{isRegister ? "Sign in" : "Create an account"}</NavLink></p>
       </section>

@@ -22,7 +22,10 @@ function validateCredentials(body, { registration = false } = {}) {
     if (registration && (!firstName || firstName.length > 255)) {
         details.push({ field: "firstName", message: "must be between 1 and 255 characters" });
     }
-    if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    const atIndex = email.indexOf("@");
+    const domain = atIndex >= 0 ? email.slice(atIndex + 1) : "";
+    const domainDot = domain.indexOf(".");
+    if (!email || email.length > 254 || /\s/.test(email) || atIndex <= 0 || atIndex !== email.lastIndexOf("@") || domainDot <= 0 || domainDot === domain.length - 1) {
         details.push({ field: "email", message: "must be a valid email address" });
     }
     if (registration && (password.length < 8 || Buffer.byteLength(password, "utf8") > 72)) {
