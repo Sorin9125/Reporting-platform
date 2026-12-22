@@ -9,6 +9,7 @@ import { userModel, importJobModel } from "../models/index.js";
 import migration from "../migrations/001-create-import-schema.js";
 import addOriginalFilename from "../migrations/002-add-import-original-filename.js";
 import addJobLifecycle from "../migrations/003-add-import-job-lifecycle.js";
+import protectFinalStatus from "../migrations/004-protect-final-import-status.js";
 
 db.options.logging = false;
 let server;
@@ -40,6 +41,7 @@ before(async () => {
         await migration.up({ sequelize: db, transaction });
         await addOriginalFilename.up({ sequelize: db, transaction });
         await addJobLifecycle.up({ sequelize: db, transaction });
+        await protectFinalStatus.up({ sequelize: db, transaction });
     });
     const app = express();
     app.use(express.json());
@@ -144,9 +146,9 @@ test("regular users cannot broaden import history and cannot discover another us
     }
     const own = await fetch(`${baseUrl}/api/imports/${job.id}`, { headers: authHeaders(tokenFor(owner.id)) });
     assert.equal(own.status, 200);
-    for (const suffix of ["/records", "/errors"]) {
+    for (const [suffix, status] of [["/records", 501], ["/errors", 200]]) {
         const readable = await fetch(`${baseUrl}/api/imports/${job.id}${suffix}`, { headers: authHeaders(tokenFor(owner.id)) });
-        assert.equal(readable.status, 501, suffix);
+        assert.equal(readable.status, status, suffix);
     }
     const adminRead = await fetch(`${baseUrl}/api/imports/${job.id}`, { headers: authHeaders(tokenFor(admin.id)) });
     assert.equal(adminRead.status, 200);

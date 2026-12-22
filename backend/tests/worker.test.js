@@ -11,7 +11,7 @@ import jwt from "jsonwebtoken";
 import db from "../config/db.js";
 import enrichmentConfig from "../config/enrichment.js";
 import uploadConfig from "../config/upload.js";
-import { userModel, importJobModel, importedRecordModel } from "../models/index.js";
+import { userModel, importJobModel, importedRecordModel, rowErrorModel } from "../models/index.js";
 import router from "../routes/index.js";
 import createSimulator from "../simulator/app.js";
 import processImportJob from "../services/importProcessor.js";
@@ -20,6 +20,7 @@ import withWriteLock from "../utils/writeLock.js";
 import migration from "../migrations/001-create-import-schema.js";
 import addOriginalFilename from "../migrations/002-add-import-original-filename.js";
 import addJobLifecycle from "../migrations/003-add-import-job-lifecycle.js";
+import protectFinalStatus from "../migrations/004-protect-final-import-status.js";
 
 db.options.logging = false;
 
@@ -78,6 +79,10 @@ const recordsOf = (jobId) => importedRecordModel.findAll({
     where: { importJobId: jobId }, order: [["sourceRowNumber", "ASC"]],
 });
 
+const errorsOf = (jobId) => rowErrorModel.findAll({
+    where: { importJobId: jobId }, order: [["sourceRowNumber", "ASC"]],
+});
+
 const waitFor = async (condition, message) => {
     const deadline = Date.now() + 10_000;
     while (!(await condition())) {
@@ -90,7 +95,7 @@ const waitForFinalStates = (ids) => waitFor(async () => {
     return jobs.every((job) => FINAL_STATES.has(job.status));
 }, "jobs did not finish");
 
-const getImport = (id, userId) => fetch(`${baseUrl}/api/imports/${id}`, {
+const getImport = (id, userId, suffix = "") => fetch(`${baseUrl}/api/imports/${id}${suffix}`, {
     headers: userId === undefined ? {} : authHeaders(userId),
 });
 
@@ -100,6 +105,7 @@ before(async () => {
         await migration.up({ sequelize: db, transaction });
         await addOriginalFilename.up({ sequelize: db, transaction });
         await addJobLifecycle.up({ sequelize: db, transaction });
+        await protectFinalStatus.up({ sequelize: db, transaction });
     });
     user = await createUser();
 
@@ -216,27 +222,77 @@ test("a job whose uploaded file is gone fails with SOURCE_FILE_MISSING", async (
 });
 
 const invalidRows = [
-    { name: "an empty externalId", row: { externalId: "" } },
-    { name: "an impossible date", row: { date: "2026-02-30" } },
-    { name: "a date in another format", row: { date: "03.11.2026" } },
-    { name: "an empty category", row: { category: " " } },
-    { name: "a non-numeric amount", row: { amount: "12.5x" } },
-    { name: "an invalid currency", row: { currency: "lei" } },
-    { name: "a description that is too long", row: { description: "x".repeat(256) } },
-    { name: "too many fields", row: { description: "a,b" } },
+    { name: "an empty externalId", row: { externalId: "" }, issue: { field: "externalId", code: "MISSING_VALUE" } },
+    { name: "an externalId that is too long", row: { externalId: "x".repeat(65) }, issue: { field: "externalId", code: "TOO_LONG", value: "x".repeat(65) } },
+    { name: "no date", row: { date: "" }, issue: { field: "date", code: "MISSING_VALUE" } },
+    { name: "an impossible date", row: { date: "2026-02-30" }, issue: { field: "date", code: "INVALID_DATE", value: "2026-02-30" } },
+    { name: "a date in another format", row: { date: "03.11.2026" }, issue: { field: "date", code: "INVALID_DATE", value: "03.11.2026" } },
+    { name: "a blank category", row: { category: " " }, issue: { field: "category", code: "MISSING_VALUE" } },
+    { name: "a category that is too long", row: { category: "x".repeat(51) }, issue: { field: "category", code: "TOO_LONG", value: "x".repeat(51) } },
+    { name: "no amount", row: { amount: "" }, issue: { field: "amount", code: "MISSING_VALUE" } },
+    { name: "a non-numeric amount", row: { amount: "12.5x" }, issue: { field: "amount", code: "NOT_A_NUMBER", value: "12.5x" } },
+    { name: "an invalid currency", row: { currency: "lei" }, issue: { field: "currency", code: "INVALID_CURRENCY", value: "lei" } },
+    { name: "a description that is too long", row: { description: "x".repeat(256) }, issue: { field: "description", code: "TOO_LONG", value: `${"x".repeat(100)}…` } },
+    { name: "too many fields", row: { description: "a,b" }, issue: { field: null, code: "WRONG_FIELD_COUNT" } },
+    { name: "a currency the enrichment service rejects", row: { currency: "XYZ" }, issue: { field: null, code: "ENRICHMENT_REJECTED" } },
 ];
-for (const { name, row } of invalidRows) {
-    test(`until M2.5, a row with ${name} fails the job and never completes it`, async () => {
-        const job = await importCsv(csv([validRow(), validRow(row)]));
-        assert.equal(job.status, "failed");
-        assert.equal(job.failureReason, "ROW_VALIDATION_FAILED");
-        assert.equal(await importedRecordModel.count({ where: { importJobId: job.id } }), 0);
+for (const { name, row, issue } of invalidRows) {
+    test(`a row with ${name} becomes a row error and the other rows are imported`, async () => {
+        const job = await importCsv(csv([...validRows(5), validRow(row), ...validRows(4)]));
+        assert.deepEqual([job.status, job.failureReason], ["partial", null]);
+        assert.deepEqual([job.totalRows, job.importedRowCount, job.errorRowCount], [10, 9, 1]);
+        assert.equal((await recordsOf(job.id)).length, 9);
+
+        const [rowError, ...others] = await errorsOf(job.id);
+        assert.equal(others.length, 0);
+        assert.equal(rowError.sourceRowNumber, 7);
+        assert.equal(rowError.issues.length, 1);
+        const { message, ...rest } = rowError.issues[0];
+        assert.deepEqual(rest, issue);
+        assert.ok(message);
     });
 }
 
-test("until M2.5, a row rejected by the enrichment service fails the job", async () => {
-    const job = await importCsv(csv([validRow(), validRow({ currency: "XYZ" })]));
-    assert.deepEqual([job.status, job.failureReason], ["failed", "ENRICHMENT_REJECTED"]);
+test("a row error lists every problem of the row", async () => {
+    const job = await importCsv(csv([validRow({ externalId: "", date: "soon", currency: "ron" }), ...validRows(9)]));
+    const [{ issues }] = await errorsOf(job.id);
+    assert.deepEqual(issues.map(({ field, code }) => `${field} ${code}`), [
+        "externalId MISSING_VALUE", "date INVALID_DATE", "currency INVALID_CURRENCY",
+    ]);
+});
+
+test("invalid rows are not sent to the enrichment service", async () => {
+    const job = await importCsv(csv([validRow({ amount: "x" })]), { maxErrorRate: 1 });
+    assert.deepEqual([job.status, job.importedRowCount, job.errorRowCount], ["partial", 0, 1]);
+    assert.equal(enrichmentCalls.length, 0);
+});
+
+const errorRates = [
+    { invalid: 0, total: 20, status: "completed", reason: null },
+    { invalid: 2, total: 20, status: "partial", reason: null },
+    { invalid: 3, total: 20, status: "failed", reason: "ERROR_THRESHOLD_EXCEEDED" },
+    // 0.29 * 100 is slightly less than 29 in floating point.
+    { invalid: 29, total: 100, maxErrorRate: 0.29, status: "partial", reason: null },
+    { invalid: 1, total: 20, maxErrorRate: 0, status: "failed", reason: "ERROR_THRESHOLD_EXCEEDED" },
+];
+for (const { invalid, total, maxErrorRate, status, reason } of errorRates) {
+    test(`${invalid} invalid rows of ${total} with a limit of ${maxErrorRate ?? "10%"} end as ${status}`, async () => {
+        // One of the invalid rows is found by the enrichment service.
+        const bad = Array.from({ length: invalid }, (_, i) => validRow(i === 0 ? { currency: "XYZ" } : { amount: "x" }));
+        const job = await importCsv(csv([...bad, ...validRows(total - invalid)]), { maxErrorRate });
+        assert.deepEqual([job.status, job.failureReason], [status, reason]);
+        assert.deepEqual([job.importedRowCount, job.errorRowCount], [total - invalid, invalid]);
+        assert.ok(job.finishedAt);
+    });
+}
+
+test("a job stops after the batch that passes the error limit", async () => {
+    const rows = [...validRows(10), ...Array.from({ length: 10 }, () => validRow({ amount: "x" })), ...validRows(30)];
+    const job = await importCsv(csv(rows), { batchSize: 10 });
+    assert.deepEqual([job.status, job.failureReason], ["failed", "ERROR_THRESHOLD_EXCEEDED"]);
+    assert.deepEqual([job.totalRows, job.importedRowCount, job.errorRowCount], [50, 10, 10]);
+    assert.equal((await recordsOf(job.id)).length, 10);
+    assert.equal((await errorsOf(job.id)).length, 10);
 });
 
 test("a failure in a later batch keeps earlier batches, and the counter matches them", async () => {
@@ -259,6 +315,17 @@ test("a batch that cannot be saved is rolled back completely", async () => {
     assert.equal(job.importedRowCount, 10);
     const rowNumbers = (await recordsOf(id)).map((record) => record.sourceRowNumber);
     assert.deepEqual(rowNumbers, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 21]);
+});
+
+test("row errors are rolled back together with the records of their batch", async () => {
+    const { id } = await createJob(csv([validRow({ amount: "x" }), ...validRows(9)]));
+    await importedRecordModel.create({ importJobId: id, sourceRowNumber: 11, payload: {} });
+    await processImportJob(await claimNextJob());
+
+    const job = await importJobModel.findByPk(id);
+    assert.deepEqual([job.status, job.failureReason], ["failed", "INTERNAL_ERROR"]);
+    assert.deepEqual([job.importedRowCount, job.errorRowCount], [0, 0]);
+    assert.equal((await errorsOf(id)).length, 0);
 });
 
 test("the database accepts a failure reason only on failed jobs", async () => {
@@ -399,4 +466,60 @@ test("GET /api/imports/:id is limited to the owner and admins", async () => {
     assert.equal(unknown.status, 404);
     assert.deepEqual(await foreign.json(), await unknown.json());
     assert.equal((await getImport("abc", user.id)).status, 404);
+});
+
+test("GET /api/imports/:id/errors pages through the row errors in file order", async () => {
+    const bad = Array.from({ length: 5 }, () => validRow({ amount: "x" }));
+    const job = await importCsv(csv([validRow({ currency: "XYZ" }), ...bad, ...validRows(2)]), { maxErrorRate: 1 });
+
+    const pages = [];
+    let query = "?limit=3";
+    while (query) {
+        const response = await getImport(job.id, user.id, `/errors${query}`);
+        assert.equal(response.status, 200);
+        const { data, pagination } = await response.json();
+        assert.equal(pagination.limit, 3);
+        assert.equal(pagination.hasMore, pagination.nextCursor !== null);
+        pages.push(data);
+        query = pagination.hasMore && `?limit=3&cursor=${pagination.nextCursor}`;
+    }
+    assert.deepEqual(pages.map((page) => page.map((row) => row.sourceRowNumber)), [[2, 3, 4], [5, 6, 7]]);
+    assert.deepEqual(Object.keys(pages[0][0]).sort(), ["id", "issues", "sourceRowNumber"]);
+    assert.equal(pages[0][0].issues[0].code, "ENRICHMENT_REJECTED");
+    assert.deepEqual(pages[0][1].issues, [
+        { field: "amount", code: "NOT_A_NUMBER", message: "amount must be a number, such as 42.5", value: "x" },
+    ]);
+});
+
+test("GET /api/imports/:id/errors is empty for a job without row errors", async () => {
+    const job = await importCsv(csv(validRows(1)));
+    assert.deepEqual(await (await getImport(job.id, user.id, "/errors")).json(), {
+        data: [], pagination: { limit: 50, nextCursor: null, hasMore: false },
+    });
+});
+
+test("GET /api/imports/:id/errors rejects invalid paging parameters", async () => {
+    const job = await createJob(csv(validRows(1)));
+    for (const limit of ["0", "501", "abc", ""]) {
+        const response = await getImport(job.id, user.id, `/errors?limit=${limit}`);
+        assert.equal(response.status, 400, `limit=${limit}`);
+        assert.equal((await response.json()).error.code, "VALIDATION_FAILED");
+    }
+    const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    for (const cursor of ["", "abc", encode(null), encode({ v: 2 }), encode({ v: "2", id: 1 }), encode({ v: 2, id: 0 })]) {
+        const response = await getImport(job.id, user.id, `/errors?cursor=${cursor}`);
+        assert.equal(response.status, 400, `cursor=${cursor}`);
+        assert.equal((await response.json()).error.code, "INVALID_CURSOR");
+    }
+});
+
+test("GET /api/imports/:id/errors is limited to the owner and admins", async () => {
+    const job = await createJob(csv(validRows(1)));
+    const other = await createUser();
+    const admin = await createUser({ role: "admin" });
+    assert.equal((await getImport(job.id, undefined, "/errors")).status, 401);
+    assert.equal((await getImport(job.id, admin.id, "/errors")).status, 200);
+    assert.equal((await getImport(job.id, other.id, "/errors")).status, 404);
+    assert.equal((await getImport(999_999, user.id, "/errors")).status, 404);
+    assert.equal((await getImport("abc", user.id, "/errors")).status, 404);
 });
