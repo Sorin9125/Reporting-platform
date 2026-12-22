@@ -32,7 +32,8 @@ flowchart LR
 | **Import worker** (planned, M2.4) | Runs in the same Node process but outside the request cycle. Claims `queued` jobs from the database, streams the CSV, validates rows, calls the enrichment service, writes records/errors in batches, and moves the job to a final state. |
 | **SQLite via Sequelize** (`backend/models`, `backend/config/db.js`) | Persistent state, including the job queue itself (the `import_jobs` table). Integrity rules are enforced by constraints and triggers, not only in JavaScript. |
 | **Upload storage** (`backend/middleware/csvUpload.js`, M2.2) | Uploaded files are streamed to `backend/uploads/<sha256>.csv` (`UPLOAD_DIR`), outside the database, so 100k-row files never sit in memory or in a DB column. Identical content always maps to the same file, which is never deleted by the API because an existing job may need it. |
-| **Enrichment service** (planned, M2.3) | External validation/enrichment API. A local deterministic simulator is used for development and tests (see §6). |
+| **Enrichment client** (`backend/services/enrichment.js`, M2.3) | `enrichBatch({ jobId, batchNumber, rows })`: calls the enrichment service with timeout and bounded retries. Implemented and tested; the worker (M2.4) will call it. |
+| **Enrichment service** (`backend/simulator/`, M2.3) | External validation/enrichment API. A local deterministic simulator (`npm run simulator`) is used for development and tests (see §6). |
 
 ### 1.1 Main flow: upload → asynchronous processing → status
 
@@ -442,7 +443,7 @@ stateDiagram-v2
 
 ## 6. External integration contract
 
-The topic requires one external service integration (general spec §3.7). We use an **enrichment/validation service** called by the worker during import, plus an optional **notification webhook** called when a job finishes. In development and tests both are served by a **local deterministic simulator** (M2.3), so failure scenarios are free and reproducible.
+The topic requires one external service integration (general spec §3.7). We use an **enrichment/validation service** called by the worker during import, plus an optional **notification webhook** called when a job finishes. In development and tests the enrichment service is a **local deterministic simulator** (M2.3), so failure scenarios are free and reproducible. The webhook is postponed until the worker exists (see §6.2).
 
 ### 6.1 Enrichment service
 
@@ -482,17 +483,21 @@ Idempotency-Key: job-42-batch-7
 
 | Situation | Behaviour |
 |---|---|
-| Timeout | Each call has a timeout of `ENRICHMENT_TIMEOUT_MS` (default 2000 ms), using `AbortController` with native `fetch`. |
+| Timeout | Each call has a timeout of `ENRICHMENT_TIMEOUT_MS` (default 2000 ms), using `AbortSignal.timeout` with native `fetch`. It also covers reading the response body. |
 | `5xx`, timeout, network error | Retry up to `ENRICHMENT_MAX_RETRIES` (default 3) with exponential backoff (e.g. 200 ms, 400 ms, 800 ms + jitter). |
-| `429 Too Many Requests` | Wait for `Retry-After` (seconds) if present, otherwise use the backoff above; counts as a retry. |
+| `429 Too Many Requests` | Wait for `Retry-After` (seconds, capped at 5 s) if present, otherwise use the backoff above; counts as a retry. |
 | Other `4xx` | Not retried; the batch fails (programming/contract error). |
 | Duplicate or repeated results for the same `rowNumber` | The client keeps the first result per `rowNumber`. Even if a duplicate slipped through, `UNIQUE(importJobId, sourceRowNumber)` stops the row from being stored twice. |
-| Missing `rowNumber` in the response | Treated as a failed call and retried. |
-| Retries exhausted | The batch transaction is rolled back and the job ends `failed` with `failureReason = ENRICHMENT_UNAVAILABLE`. Rows are never imported half-enriched. |
+| Missing `rowNumber`, malformed result or unreadable JSON in the response | Treated as a failed call and retried. |
+| Retries exhausted | `enrichBatch` throws an `EnrichmentError` with `code = ENRICHMENT_UNAVAILABLE`. Nothing from the batch is stored and the job ends `failed` with that code as `failureReason`. Rows are never imported half-enriched. |
 
-**Simulator** (`ENRICHMENT_MODE`): `ok` (default) · `timeout` (never answers in time) · `error` (always 500) · `rate_limit` (429 with `Retry-After: 1`) · `duplicate` (repeats some results) · `flaky` (fails the first N calls then succeeds, deterministic with `ENRICHMENT_SEED`). Tests can also force a mode for one call with the header `X-Simulate: <mode>`. Exchange rates in the simulator are a fixed table, so results are reproducible.
+**Order of work in the worker (M2.4):** call `enrichBatch` **before** opening the batch transaction. With the default settings a batch that keeps timing out takes about 10 s to fail (4 calls × 2 s plus backoff), and up to about 23 s if the service also asks for the longest accepted `Retry-After`. SQLite allows one writer at a time, so waiting inside a transaction would block uploads and other jobs. The lock expiry in M2.6 must be longer than this.
 
-### 6.2 Notification webhook (optional)
+**Simulator** (`ENRICHMENT_MODE`): `ok` (default) · `timeout` (never answers in time) · `error` (always 500) · `rate_limit` (429 with `Retry-After: 1`) · `duplicate` (repeats some results) · `flaky` (the first `ENRICHMENT_SEED` calls for each `Idempotency-Key` fail with 500, then calls succeed). Tests can also force a mode for one call with the header `X-Simulate: <mode>`. Exchange rates in the simulator are a fixed table (EUR, RON, USD, GBP, CHF, PLN, HUF), so results are reproducible; any other currency is rejected. The simulator accepts at most 1,000 rows per call, so `WORKER_BATCH_SIZE` must not exceed that.
+
+### 6.2 Notification webhook (optional, planned)
+
+> **Not implemented.** Postponed from M2.3 because no job can reach a final state until the worker exists (M2.4).
 
 When a job reaches a final state, the worker sends one event to `NOTIFY_WEBHOOK_URL` (if set). This is also the hook for the optional *scheduled recurring reports* extension.
 
@@ -532,11 +537,11 @@ Environment variables introduced by this design (added to `backend/.env.example`
 | `WORKER_POLL_MS` | `2000` | worker (M2.4) |
 | `WORKER_BATCH_SIZE` | `1000` | worker (M2.4) |
 | `MAX_ERROR_RATE` | `0.10` | error policy (M2.5) |
-| `ENRICHMENT_BASE_URL` | `http://localhost:4010` | worker (M2.3) |
-| `ENRICHMENT_TIMEOUT_MS` | `2000` | worker (M2.3) |
-| `ENRICHMENT_MAX_RETRIES` | `3` | worker (M2.3) |
+| `ENRICHMENT_BASE_URL` | `http://127.0.0.1:4010` | enrichment client and simulator port (M2.3) |
+| `ENRICHMENT_TIMEOUT_MS` | `2000` | enrichment client (M2.3) |
+| `ENRICHMENT_MAX_RETRIES` | `3` | enrichment client (M2.3) |
 | `ENRICHMENT_MODE`, `ENRICHMENT_SEED` | `ok`, `1` | simulator (M2.3) |
-| `NOTIFY_WEBHOOK_URL`, `NOTIFY_WEBHOOK_SECRET` | unset (disabled) | worker (M2.3) |
+| `NOTIFY_WEBHOOK_URL`, `NOTIFY_WEBHOOK_SECRET` | unset (disabled) | webhook (planned, after M2.4) |
 
 ---
 
