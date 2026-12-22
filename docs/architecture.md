@@ -147,7 +147,6 @@ Until then, responses simply omit those fields.
   - **`admin`**: everything a user can do, plus read access to **all** users' imports and the user list.
 - **Object-level checks:** every `/api/imports/:id/...` request loads the job and checks `job.userId === token.sub` (or role `admin`). For a job owned by someone else the API answers **404**, not 403, so it does not reveal that the job exists.
 - Passwords are hashed (bcrypt/argon2, decided in M2.1); `passwordHash` is never returned in any response or log.
-- **Temporary stand-in until M2.1 is merged:** `backend/middleware/devAuth.js` sets `req.user = { id, role }` from an `X-Dev-User-Id` header naming an existing user. It answers `401 UNAUTHENTICATED` when the header is missing/unknown and is always refused when `NODE_ENV=production`. M2.1 replaces it with the JWT middleware that sets the same `req.user` shape.
 - **CORS:** only the SPA origin (`CORS_ORIGIN`, default `http://localhost:5173` for Vite dev) is allowed. Tokens travel in the `Authorization` header, not in cookies, so no CSRF token is needed.
 
 ### 3.3 Error format

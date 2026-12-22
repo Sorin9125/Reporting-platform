@@ -7,6 +7,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import express from "express";
+import jwt from "jsonwebtoken";
 import db from "../config/db.js";
 import enrichmentConfig from "../config/enrichment.js";
 import uploadConfig from "../config/upload.js";
@@ -49,6 +50,9 @@ const validRow = (overrides = {}) => Object.values({
     amount: "42.5", currency: "RON", description: "weekly shopping", ...overrides,
 }).join(",");
 const validRows = (count) => Array.from({ length: count }, () => validRow());
+const authHeaders = (userId) => ({
+    Authorization: `Bearer ${jwt.sign({ role: "user" }, process.env.JWT_SECRET, { subject: String(userId), expiresIn: "1h" })}`,
+});
 const csv = (rows, header = HEADER) => `${[header, ...rows].join("\n")}\n`;
 
 const createUser = (overrides = {}) => userModel.create({
@@ -87,7 +91,7 @@ const waitForFinalStates = (ids) => waitFor(async () => {
 }, "jobs did not finish");
 
 const getImport = (id, userId) => fetch(`${baseUrl}/api/imports/${id}`, {
-    headers: userId === undefined ? {} : { "X-Dev-User-Id": String(userId) },
+    headers: userId === undefined ? {} : authHeaders(userId),
 });
 
 before(async () => {
@@ -338,7 +342,7 @@ test("the worker respects its concurrency limit and stop() waits for running job
     assert.equal(done, 4);
 });
 
-test("upload answers 202 while an import is running, and the worker picks the new job up", async () => {
+test("upload answers 202 while an import is running, and the worker picks the new job up", async (t) => {
     const slow = await createJob(csv(validRows(1)));
     let release;
     onEnrichment = (req, res, next) => {
@@ -346,12 +350,13 @@ test("upload answers 202 while an import is running, and the worker picks the ne
         else next();
     };
     const stop = startImportWorker({ pollMs: 10, concurrency: 2 });
+    t.after(stop);
     await waitFor(() => release, "the first job did not reach the enrichment service");
 
     const form = new FormData();
     form.append("file", new Blob([csv(validRows(3))], { type: "text/csv" }), "new.csv");
     const response = await fetch(`${baseUrl}/api/imports`, {
-        method: "POST", headers: { "X-Dev-User-Id": String(user.id) }, body: form,
+        method: "POST", headers: authHeaders(user.id), body: form,
     });
     assert.equal(response.status, 202);
     const { id } = await response.json();
