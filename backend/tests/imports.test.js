@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import express from "express";
+import jwt from "jsonwebtoken";
 import db from "../config/db.js";
 import uploadConfig from "../config/upload.js";
 import { userModel, importJobModel } from "../models/index.js";
@@ -26,15 +27,19 @@ async function createUser() {
     return userModel.create({ firstName: "Test", email: `${key}@example.test`, passwordHash: "test-password-hash" });
 }
 
+const tokenFor = (userId, role = "user", expiresIn = "1h") => jwt.sign(
+    { role }, process.env.JWT_SECRET, { algorithm: "HS256", subject: String(userId), expiresIn },
+);
+
 function upload(userId, content, { filename = "data.csv", type = "text/csv", field = "file" } = {}) {
     const form = new FormData();
     form.append(field, new Blob([content], { type }), filename);
-    const headers = userId === undefined ? {} : { "X-Dev-User-Id": String(userId) };
+    const headers = userId === undefined ? {} : { Authorization: `Bearer ${tokenFor(userId)}` };
     return fetch(`${baseUrl}/api/imports`, { method: "POST", headers, body: form });
 }
 
 const listImports = (userId, query = "") =>
-    fetch(`${baseUrl}/api/imports${query}`, { headers: { "X-Dev-User-Id": String(userId) } });
+    fetch(`${baseUrl}/api/imports${query}`, { headers: { Authorization: `Bearer ${tokenFor(userId)}` } });
 
 const tempFilesLeft = () => fs.readdirSync(uploadConfig.uploadDir).filter((name) => name.endsWith(".tmp"));
 
@@ -160,7 +165,7 @@ test("an empty file, a missing file field and a non-multipart body are rejected 
 
     const json = await fetch(`${baseUrl}/api/imports`, {
         method: "POST",
-        headers: { "X-Dev-User-Id": String(user.id), "Content-Type": "application/json" },
+        headers: { Authorization: `Bearer ${tokenFor(user.id)}`, "Content-Type": "application/json" },
         body: JSON.stringify({ file: "x" }),
     });
     assert.equal(json.status, 400);
@@ -182,15 +187,9 @@ test("upload and history require an authenticated user", async () => {
     assert.equal(history.status, 401);
 });
 
-test("the dev auth stand-in is disabled when NODE_ENV=production", async () => {
-    const user = await createUser();
-    process.env.NODE_ENV = "production";
-    try {
-        const response = await listImports(user.id);
-        assert.equal(response.status, 401);
-    } finally {
-        delete process.env.NODE_ENV;
-    }
+test("protected imports reject signed tokens whose account does not exist", async () => {
+    const response = await listImports(999999);
+    assert.equal(response.status, 401);
 });
 
 test("GET /api/imports lists only the caller's own jobs, newest first, paginated", async () => {

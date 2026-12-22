@@ -6,7 +6,7 @@ import reportRouter from "./report.js";
 
 const router = express.Router();
 
-router.use("/user", userRouter);
+router.use("/users", userRouter);
 router.use("/auth", authRouter);
 router.use("/imports", importRouter);
 router.use("/reports", reportRouter);

@@ -23,3 +23,27 @@
 .empty-panel h2 { margin: 13px 0 4px; color: #34443c; font-size: 14px; font-weight: 600; }
 .empty-panel p { color: #8a9690; font-size: 12px; }
 @media (max-width: 680px) { .app-shell { grid-template-columns: 1fr; } .sidebar { padding: 12px 14px; border-right: 0; border-bottom: 1px solid #e8ebef; } .nav-caption, .sidebar-footer { display: none; } .sidebar nav { display: flex; margin-top: 12px; } .nav-link { flex: 1; } .topbar { height: 52px; padding: 0 20px; } .page { padding: 34px 20px; } }
+
+.auth-loading { display: grid; min-height: 100vh; place-items: center; color: #64716c; font-size: 14px; }
+.auth-page { min-height: 100vh; display: grid; place-items: center; padding: 28px 18px; background: #f7f8fa; }
+.auth-card { width: min(100%, 420px); padding: 34px; border: 1px solid #e8ebef; border-radius: 12px; background: #fff; box-shadow: 0 16px 48px #23382d0a; }
+.auth-brand { margin-bottom: 38px; }
+.auth-card h1 { margin: 8px 0 5px; color: #1d2924; font-size: 27px; font-weight: 650; letter-spacing: -.7px; }
+.auth-form { display: grid; gap: 16px; margin-top: 25px; }
+.auth-form label { display: grid; gap: 7px; color: #3d4c44; font-size: 12px; font-weight: 600; }
+.auth-form input { width: 100%; padding: 11px 12px; border: 1px solid #dfe5e1; border-radius: 7px; outline: none; color: #26332d; background: #fff; font-size: 14px; }
+.auth-form input:focus { border-color: #589477; box-shadow: 0 0 0 3px #58947720; }
+.primary-button { margin-top: 3px; padding: 12px; border: 0; border-radius: 7px; color: #fff; background: #236b55; font-size: 13px; font-weight: 650; cursor: pointer; }
+.primary-button:hover:not(:disabled) { background: #1b5946; }
+.primary-button:disabled { opacity: .65; cursor: wait; }
+.form-error { color: #a23c3c; font-size: 13px; }
+.auth-switch { margin: 20px 0 0; color: #77837d; font-size: 12px; text-align: center; }
+.auth-switch a { color: #236b55; font-weight: 650; text-decoration: none; }
+.text-button { padding: 7px 10px; border: 0; border-radius: 5px; color: #236b55; background: transparent; font-size: 12px; cursor: pointer; }
+.text-button:hover { background: #edf5f1; }
+.user-list { margin-top: 28px; overflow: hidden; border: 1px solid #e5eae7; border-radius: 8px; background: #fff; }
+.user-row { display: grid; grid-template-columns: 1fr 2fr auto; align-items: center; gap: 12px; padding: 13px 16px; border-bottom: 1px solid #edf0ef; color: #526059; font-size: 13px; }
+.user-row:last-child { border-bottom: 0; }
+.user-row strong { color: #27362e; }
+.role-pill { padding: 3px 8px; border-radius: 999px; color: #286047; background: #edf5f1; font-size: 10px; text-transform: uppercase; }
+@media (max-width: 480px) { .auth-card { padding: 26px 22px; } .user-row { grid-template-columns: 1fr auto; } .user-row span:nth-child(2) { grid-row: 2; grid-column: 1 / -1; overflow-wrap: anywhere; } }
