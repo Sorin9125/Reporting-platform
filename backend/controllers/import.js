@@ -95,9 +95,21 @@ const importController = {
             return sendError(res, 400, "VALIDATION_FAILED", "Request validation failed", details);
         }
 
+        if (req.query.userId !== undefined && req.user.role !== "admin") {
+            return sendError(res, 403, "FORBIDDEN", "Only admins may filter imports by user");
+        }
+        const requestedUserId = req.query.userId === undefined ? undefined : parsePositiveInt(req.query.userId);
+        if (req.query.userId !== undefined && Number.isNaN(requestedUserId)) {
+            return sendError(res, 400, "VALIDATION_FAILED", "Request validation failed", [
+                { field: "userId", message: "must be a positive integer" },
+            ]);
+        }
+
         try {
             const { rows, count } = await importJobModel.findAndCountAll({
-                where: { userId: req.user.id },
+                where: req.user.role === "admin"
+                    ? (requestedUserId === undefined ? {} : { userId: requestedUserId })
+                    : { userId: req.user.id },
                 attributes: JOB_LIST_ATTRIBUTES,
                 order: [["createdAt", "DESC"], ["id", "DESC"]],
                 limit: pageSize,

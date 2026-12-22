@@ -7,16 +7,14 @@ import router from "../routes/index.js";
 
 db.options.logging = false;
 
-// Endpoints from docs/architecture.md §4.1 that are still placeholders.
-const placeholderEndpoints = [
-    { method: "POST", path: "/api/auth/register", task: "M2.1" },
-    { method: "POST", path: "/api/auth/login", task: "M2.1" },
-    { method: "GET", path: "/api/auth/me", task: "M2.1" },
-    { method: "GET", path: "/api/imports/42", task: "M2.4" },
-    { method: "GET", path: "/api/imports/42/records", task: "M3.1" },
-    { method: "GET", path: "/api/imports/42/errors", task: "M2.5" },
-    { method: "GET", path: "/api/reports/aggregates", task: "M3.2" },
-    { method: "GET", path: "/api/reports/export", task: "M3.2" },
+const protectedPaths = [
+    ["GET", "/api/auth/me"],
+    ["GET", "/api/imports/42"],
+    ["GET", "/api/imports/42/records"],
+    ["GET", "/api/imports/42/errors"],
+    ["GET", "/api/reports/aggregates"],
+    ["GET", "/api/reports/export"],
+    ["GET", "/api/users"],
 ];
 
 let server;
@@ -24,10 +22,9 @@ let baseUrl;
 
 before(async () => {
     const app = express();
+    app.use(express.json());
     app.use("/api", router);
-    await new Promise((resolve) => {
-        server = app.listen(0, resolve);
-    });
+    await new Promise((resolve) => { server = app.listen(0, resolve); });
     baseUrl = `http://localhost:${server.address().port}`;
 });
 
@@ -36,21 +33,28 @@ after(async () => {
     await db.close();
 });
 
-for (const endpoint of placeholderEndpoints) {
-    test(`${endpoint.method} ${endpoint.path} is routed and answers 501 (${endpoint.task})`, async () => {
-        const response = await fetch(baseUrl + endpoint.path, { method: endpoint.method });
-        assert.equal(response.status, 501);
-        assert.deepEqual(await response.json(), {
-            error: {
-                code: "NOT_IMPLEMENTED",
-                message: "This endpoint is not implemented yet",
-                details: { task: endpoint.task },
-            },
-        });
+for (const [method, path] of protectedPaths) {
+    test(`${method} ${path} requires authentication`, async () => {
+        const response = await fetch(baseUrl + path, { method });
+        assert.equal(response.status, 401);
+        assert.equal((await response.json()).error.code, "UNAUTHENTICATED");
     });
 }
 
-test("Unknown API paths are not matched by the placeholder routes", async () => {
-    const response = await fetch(`${baseUrl}/api/imports/42/unknown`);
+test("register and login are public", async () => {
+    const register = await fetch(`${baseUrl}/api/auth/register`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ firstName: "X", email: "", password: "" }),
+    });
+    assert.equal(register.status, 400);
+    const login = await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "not-an-email", password: "" }),
+    });
+    assert.equal(login.status, 400);
+});
+
+test("unknown API paths are not matched by the routes", async () => {
+    const response = await fetch(`${baseUrl}/api/unknown`);
     assert.equal(response.status, 404);
 });
