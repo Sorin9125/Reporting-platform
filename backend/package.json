@@ -9,6 +9,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "nodemon server.js",
+    "simulator": "node simulator/server.js",
     "db:migrate": "node migrations/run.js",
     "test": "node --test"
   },
