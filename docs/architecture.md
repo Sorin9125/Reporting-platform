@@ -29,10 +29,10 @@ flowchart LR
 |---|---|
 | **SPA** (`frontend/`) | Login/register, CSV upload, import history, job progress (polling), row-error inspector, dashboard and export. |
 | **Express API** (`backend/routes`, `backend/controllers`) | Authentication, authorization, input validation, accepting uploads, read-only queries (paginated lists, aggregates, export). Never processes CSV rows inside an HTTP request. |
-| **Import worker** (planned, M2.4) | Runs in the same Node process but outside the request cycle. Claims `queued` jobs from the database, streams the CSV, validates rows, calls the enrichment service, writes records/errors in batches, and moves the job to a final state. |
+| **Import worker** (`backend/services/importWorker.js`, M2.4) | Runs in the API process outside the request cycle. Claims queued jobs, streams and validates CSV records, calls the enrichment service before each batch transaction, writes records/errors, and moves the job to a final state. |
 | **SQLite via Sequelize** (`backend/models`, `backend/config/db.js`) | Persistent state, including the job queue itself (the `import_jobs` table). Integrity rules are enforced by constraints and triggers, not only in JavaScript. |
 | **Upload storage** (`backend/middleware/csvUpload.js`, M2.2) | Uploaded files are streamed to `backend/uploads/<sha256>.csv` (`UPLOAD_DIR`), outside the database, so 100k-row files never sit in memory or in a DB column. Identical content always maps to the same file, which is never deleted by the API because an existing job may need it. |
-| **Enrichment client** (`backend/services/enrichment.js`, M2.3) | `enrichBatch({ jobId, batchNumber, rows })`: calls the enrichment service with timeout and bounded retries. Implemented and tested; the worker (M2.4) will call it. |
+| **Enrichment client** (`backend/services/enrichment.js`, M2.3) | `enrichBatch({ jobId, batchNumber, rows })`: calls the enrichment service with timeout and bounded retries. Implemented and called by the import worker. |
 | **Enrichment service** (`backend/simulator/`, M2.3) | External validation/enrichment API. A local deterministic simulator (`npm run simulator`) is used for development and tests (see §6). |
 
 ### 1.1 Main flow: upload → asynchronous processing → status
@@ -534,7 +534,7 @@ Environment variables introduced by this design (added to `backend/.env.example`
 | `CORS_ORIGIN` | `http://localhost:5173` | API |
 | `UPLOAD_DIR` | `./uploads` (relative to `backend/`) | upload + worker (M2.2) |
 | `MAX_UPLOAD_MB` | `50` | upload (M2.2) |
-| `WORKER_POLL_MS` | `2000` | worker (M2.4) |
+| `WORKER_POLL_MS` | `1000` | worker (M2.4) |
 | `WORKER_BATCH_SIZE` | `1000` | worker (M2.4) |
 | `MAX_ERROR_RATE` | `0.10` | error policy (M2.5) |
 | `ENRICHMENT_BASE_URL` | `http://127.0.0.1:4010` | enrichment client and simulator port (M2.3) |
