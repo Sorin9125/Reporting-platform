@@ -12,6 +12,7 @@ import {
 import migration from "../migrations/001-create-import-schema.js";
 import addOriginalFilename from "../migrations/002-add-import-original-filename.js";
 import addJobLifecycle from "../migrations/003-add-import-job-lifecycle.js";
+import protectFinalStatus from "../migrations/004-protect-final-import-status.js";
 
 db.options.logging = false;
 
@@ -46,6 +47,7 @@ before(async () => {
         await migration.up({ sequelize: db, transaction });
         await addOriginalFilename.up({ sequelize: db, transaction });
         await addJobLifecycle.up({ sequelize: db, transaction });
+        await protectFinalStatus.up({ sequelize: db, transaction });
     });
 });
 
@@ -131,6 +133,31 @@ test("database rejects invalid terminal job counts and unknown states", async ()
         () => createJob(user.id, { status: "unknown" }, { validate: false }),
         isDatabaseConstraintError,
     );
+});
+
+test("database never changes the status of a finished job", async () => {
+    const user = await createUser();
+    const finalStates = [
+        { status: "completed", totalRows: 1, importedRowCount: 1 },
+        { status: "partial", totalRows: 2, importedRowCount: 1, errorRowCount: 1 },
+        { status: "failed", totalRows: 1, importedRowCount: 1 },
+    ];
+    for (const values of finalStates) {
+        nextKey();
+        const job = await createJob(user.id, values);
+        for (const status of ["queued", "processing", "completed", "partial", "failed"]) {
+            if (status === values.status) continue;
+            await assert.rejects(
+                () => importJobModel.update({ status }, { where: { id: job.id } }),
+                // Sequelize puts SQLite's own message on the parent error.
+                (error) => /finished import job/.test(error.parent?.message),
+                `${values.status} -> ${status}`,
+            );
+        }
+        await job.update({ originalFilename: "renamed.csv" });
+        await job.reload();
+        assert.equal(job.status, values.status);
+    }
 });
 
 test("database requires a real user for each import job", async () => {

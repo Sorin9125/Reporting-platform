@@ -36,8 +36,8 @@ const toImportError = (error) => {
 
 // Streams the data rows of a CSV file as { rowNumber, values }. The header is
 // row 1, so rowNumber matches what a spreadsheet shows; blank lines are skipped
-// but still counted. values is null when the row does not have exactly one
-// field per column. Throws an ImportError when the file cannot be read as CSV.
+// but still counted. When the row does not have exactly one field per column, it is
+// { rowNumber, values: null, fieldCount, columnCount } instead. Throws an ImportError when the file cannot be read as CSV.
 async function* readCsvRows(filePath) {
     const parser = parse({ bom: true, relax_column_count: true, max_record_size: MAX_ROW_LENGTH });
     // pipeline forwards a read error to the parser, and closes the file when
@@ -54,10 +54,11 @@ async function* readCsvRows(filePath) {
                 continue;
             }
             if (isBlankLine(fields)) continue;
-            const values = fields.length === header.length
-                ? Object.fromEntries(header.map((column, i) => [column, fields[i].trim()]))
-                : null;
-            yield { rowNumber, values };
+            if (fields.length !== header.length) {
+                yield { rowNumber, values: null, fieldCount: fields.length, columnCount: header.length };
+                continue;
+            }
+            yield { rowNumber, values: Object.fromEntries(header.map((column, i) => [column, fields[i].trim()])) };
         }
     } catch (error) {
         throw toImportError(error);

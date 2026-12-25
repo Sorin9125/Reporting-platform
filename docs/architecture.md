@@ -29,7 +29,7 @@ flowchart LR
 |---|---|
 | **SPA** (`frontend/`) | Login/register, CSV upload, import history, job progress (polling), row-error inspector, dashboard and export. |
 | **Express API** (`backend/routes`, `backend/controllers`) | Authentication, authorization, input validation, accepting uploads, read-only queries (paginated lists, aggregates, export). Never processes CSV rows inside an HTTP request. |
-| **Import worker** (`backend/services/importWorker.js`, M2.4) | Runs in the same Node process but outside the request cycle. Claims `queued` jobs from the database, streams the CSV, calls the enrichment service, writes records in batches, and moves the job to a final state (see §1.2). Per-row errors are added in M2.5. |
+| **Import worker** (`backend/services/importWorker.js`, M2.4) | Runs in the same Node process but outside the request cycle. Claims `queued` jobs from the database, streams the CSV, calls the enrichment service, writes records in batches, and moves the job to a final state (see §1.2). Invalid rows are saved as per-row errors (§1.3, M2.5). |
 | **SQLite via Sequelize** (`backend/models`, `backend/config/db.js`) | Persistent state, including the job queue itself (the `import_jobs` table). Integrity rules are enforced by constraints and triggers, not only in JavaScript. |
 | **Upload storage** (`backend/middleware/csvUpload.js`, M2.2) | Uploaded files are streamed to `backend/uploads/<sha256>.csv` (`UPLOAD_DIR`), outside the database, so 100k-row files never sit in memory or in a DB column. Identical content always maps to the same file, which is never deleted by the API because an existing job may need it. |
 | **Enrichment client** (`backend/services/enrichment.js`, M2.3) | `enrichBatch({ jobId, batchNumber, rows })`: calls the enrichment service with timeout and bounded retries. Called by the worker once per batch. |
@@ -70,14 +70,20 @@ The HTTP request returns as soon as the job row exists. It never waits for the i
 `backend/server.js` starts the worker once the API is listening. Every `WORKER_POLL_MS` it claims the oldest `queued` jobs until `WORKER_CONCURRENCY` jobs are running; a finished job frees its slot immediately. For each job (`backend/services/importProcessor.js`):
 
 1. **Count:** stream the file once to check the header and the CSV syntax and to set `totalRows`. Progress needs the total, and the database CHECK does not allow more processed rows than `totalRows`.
-2. **Import:** stream the file again. For every `WORKER_BATCH_SIZE` rows, call the enrichment service, then save the records and increase `importedRowCount` in one transaction.
-3. **Finish:** set `completed`, or `failed` with a `failureReason` (§2.2). Batches saved before a failure stay in the database for diagnosis; reports ignore failed jobs (§4.4).
+2. **Import:** stream the file again. For every `WORKER_BATCH_SIZE` rows, check each row (§2.1), call the enrichment service with the valid ones, then save the records and row errors and increase `importedRowCount` and `errorRowCount` in one transaction.
+3. **Finish:** set `completed`, `partial` (§1.3), or `failed` with a `failureReason` (§2.2). Batches saved before a failure stay in the database for diagnosis; reports ignore failed jobs (§4.4).
 
 - **Memory:** only the current batch of each running job is in memory, never the whole file.
 - **Write lock:** SQLite allows one writer at a time. In a prototype with five parallel 100k-row jobs, unsynchronized batch transactions made jobs fail with `SQLITE_BUSY`. `backend/utils/writeLock.js` therefore runs the worker's writes and the insert of new jobs one after another. Reading the CSV and calling the enrichment service stay outside the lock, so jobs still overlap. The lock works inside one Node process; between processes only the conditional claim (§5) protects a job.
 - **Row numbers:** the header is row 1, so the first data row has `sourceRowNumber = 2`, as in a spreadsheet. Blank lines are skipped but counted in the numbering.
-- **Until M2.5:** a row that breaks the rules in §2.1 or is rejected by the enrichment service fails the whole job. `partial` is not used yet.
 - **Until M2.6:** a job that is running when the server stops stays `processing`.
+
+### 1.3 Row validation and error policy (M2.5)
+
+- **One outcome per row:** `backend/services/importRow.js` checks a row against §2.1. A valid row becomes a record; an invalid one becomes a single `row_errors` entry that lists all its problems. A row the enrichment service rejects is also a row error.
+- **Threshold:** `MAX_ERROR_RATE` (default `0.10`) is the highest allowed `errorRowCount / totalRows`. No invalid rows gives `completed`, a rate up to and including the limit gives `partial`, and a higher rate gives `failed` with `ERROR_THRESHOLD_EXCEEDED`.
+- **Early stop:** the rate is checked after every batch against the total from the counting pass. Once the limit is passed the result cannot change, so the job stops there. Its error list then covers only the rows read so far, and its progress stays below 1 unless that was the last batch.
+- **Failed never becomes completed:** the worker only changes jobs that are `processing`, the CHECK allows `completed` only when every row was imported, and a trigger (migration `004`) rejects any status change of a `completed`, `partial` or `failed` job.
 
 ---
 
@@ -96,7 +102,7 @@ Defined in M1.2. Repeated here only as far as the API depends on it.
 
 Filtering and aggregation need known fields inside `payload`. Proposed CSV header:
 
-| Column | Type | Rule (validated per row in M2.5) |
+| Column | Type | Rule (validated per row, §1.3) |
 |---|---|---|
 | `externalId` | string, 1–64 chars | required |
 | `date` | `YYYY-MM-DD` | required, valid calendar date |
@@ -111,8 +117,22 @@ A valid row is stored as `imported_records.payload`, for example:
 `{ "externalId": "TX-000001", "date": "2026-11-03", "category": "groceries", "amount": 42.5, "currency": "RON", "description": "...", "amountEur": 8.54 }`
 (`amountEur` is added by the enrichment service, see §6).
 
+Codes in `row_errors.issues`:
+
+| Code | When |
+|---|---|
+| `MISSING_VALUE` | A required value is empty. |
+| `TOO_LONG` | `externalId`, `category` or `description` is longer than allowed. |
+| `INVALID_DATE` | `date` is not a real date written as `YYYY-MM-DD`. |
+| `NOT_A_NUMBER` | `amount` is not a plain decimal number (`12,5` and `1e3` are not accepted). |
+| `INVALID_CURRENCY` | `currency` is not three uppercase letters. |
+| `WRONG_FIELD_COUNT` | The row does not have one field per header column. |
+| `ENRICHMENT_REJECTED` | The enrichment service refused the row; `message` holds its reason. |
+
+`field` is `null` for the last two, which are not tied to one column. `value` is the rejected text, cut to 100 characters, and is left out when there is none.
+
 An invalid row is stored as `row_errors.issues`, for example:
-`[{ "field": "amount", "code": "NOT_A_NUMBER", "message": "amount must be a number", "value": "12,5x" }]`
+`[{ "field": "amount", "code": "NOT_A_NUMBER", "message": "amount must be a number, such as 42.5", "value": "12.5x" }]`
 
 ### 2.2 Planned schema additions
 
@@ -121,7 +141,7 @@ The API below exposes some fields that M1.2 does not have yet. They will be adde
 | Column on `import_jobs` | Added by | Purpose |
 |---|---|---|
 | `originalFilename` | M2.2 (done, migration `002`) | Show the uploaded file's name in the history. Nullable, 1–255 chars. |
-| `failureReason` | M2.4 (done, migration `003`) | Why a job ended `failed`; the database allows it only on failed jobs. Used now: `INVALID_HEADER`, `INVALID_CSV`, `NO_DATA_ROWS`, `SOURCE_FILE_MISSING`, `ENRICHMENT_UNAVAILABLE`, `INTERNAL_ERROR`, and until M2.5 also `ROW_VALIDATION_FAILED` and `ENRICHMENT_REJECTED`. Planned: `ERROR_THRESHOLD_EXCEEDED` (M2.5), `WORKER_INTERRUPTED` (M2.6). |
+| `failureReason` | M2.4 (done, migration `003`) | Why a job ended `failed`; the database allows it only on failed jobs. Used now: `INVALID_HEADER`, `INVALID_CSV`, `NO_DATA_ROWS`, `SOURCE_FILE_MISSING`, `ENRICHMENT_UNAVAILABLE`, `ERROR_THRESHOLD_EXCEEDED` (M2.5), `INTERNAL_ERROR`. Planned: `WORKER_INTERRUPTED` (M2.6). |
 | `startedAt`, `finishedAt` | M2.4 (done, migration `003`) | Timing shown in the UI and used in capacity measurements. |
 | `lockedBy`, `heartbeatAt` | M2.6 | Worker lock and heartbeat for crash recovery (ASY). |
 
@@ -223,7 +243,7 @@ Legend for **Access**: `public` = no token; `user` = any logged-in user, own dat
 | GET | `/api/reports/export` | user / admin | Streamed CSV/JSON export | M3.2 |
 | GET | `/api/users` | admin | List users | M2.1 |
 
-**Skeleton status:** every endpoint above except `/api/users` is already wired in `backend/routes` → `backend/controllers` (`auth`, `import`, `report`). `POST /api/imports` and a basic `GET /api/imports` (M2.2) and `GET /api/imports/:id` (M2.4) are implemented; the others answer `501 NOT_IMPLEMENTED` until their task replaces the controller body. `backend/tests/routes.test.js` checks the wiring. `/api/users` stays on the existing `/api/user` route until M2.1 renames it.
+**Skeleton status:** every endpoint above except `/api/users` is already wired in `backend/routes` → `backend/controllers` (`auth`, `import`, `report`). `POST /api/imports` and a basic `GET /api/imports` (M2.2), `GET /api/imports/:id` (M2.4) and a basic `GET /api/imports/:id/errors` (M2.5) are implemented; the others answer `501 NOT_IMPLEMENTED` until their task replaces the controller body. `backend/tests/routes.test.js` checks the wiring. `/api/users` stays on the existing `/api/user` route until M2.1 renames it.
 
 ### 4.2 Auth
 
@@ -357,6 +377,8 @@ Records can be read while the job is still `processing` (they show the batches c
 
 #### `GET /api/imports/:id/errors`: per-row errors
 
+> **Implemented so far (M2.5):** `limit` and `cursor`, ordered by `sourceRowNumber`. The `field` and `code` filters and the descending sort below are added in M3.1.
+
 | Query param | Values |
 |---|---|
 | `limit`, `cursor` | see §3.4 |
@@ -371,7 +393,7 @@ Records can be read while the job is still `processing` (they show the batches c
   "data": [
     {
       "id": 311, "sourceRowNumber": 1544,
-      "issues": [{ "field": "amount", "code": "NOT_A_NUMBER", "message": "amount must be a number", "value": "12,5x" }]
+      "issues": [{ "field": "amount", "code": "NOT_A_NUMBER", "message": "amount must be a number, such as 42.5", "value": "12.5x" }]
     }
   ],
   "pagination": { "limit": 50, "nextCursor": null, "hasMore": false }
@@ -513,7 +535,7 @@ Idempotency-Key: job-42-batch-7
 
 ### 6.2 Notification webhook (optional, planned)
 
-> **Not implemented.** Left out of M2.3 and M2.4: it is optional, and the `partial` state it reports does not exist until M2.5.
+> **Not implemented.** Left out of M2.3 and M2.4: it is optional, and the enrichment service already covers the required external integration. Also left out of M2.5.
 
 When a job reaches a final state, the worker sends one event to `NOTIFY_WEBHOOK_URL` (if set). This is also the hook for the optional *scheduled recurring reports* extension.
 
@@ -553,7 +575,7 @@ Environment variables introduced by this design (added to `backend/.env.example`
 | `WORKER_POLL_MS` | `2000` | worker (M2.4) |
 | `WORKER_BATCH_SIZE` | `1000` (also the maximum) | worker (M2.4) |
 | `WORKER_CONCURRENCY` | `5` | worker (M2.4) |
-| `MAX_ERROR_RATE` | `0.10` | error policy (M2.5) |
+| `MAX_ERROR_RATE` | `0.10` (0 to 1) | error policy (M2.5) |
 | `ENRICHMENT_BASE_URL` | `http://127.0.0.1:4010` | enrichment client and simulator port (M2.3) |
 | `ENRICHMENT_TIMEOUT_MS` | `2000` | enrichment client (M2.3) |
 | `ENRICHMENT_MAX_RETRIES` | `3` | enrichment client (M2.3) |
@@ -564,7 +586,6 @@ Environment variables introduced by this design (added to `backend/.env.example`
 
 ## 8. Open points for later tasks
 
-- **M1.1:** confirm the error-rate threshold and the exact partial-data policy; this document assumes `MAX_ERROR_RATE = 10%`.
 - **M1.4 (ADRs):** in-process worker vs. persistent queue, resume vs. fail after a crash, offset vs. cursor pagination, which composite/expression indexes to add.
 - **M1.5:** finalize the CSV columns in §2.1.
-- **Re-importing after a failure:** `UNIQUE(userId, fileHash)` blocks uploading the same file again, even after a `failed` job. Recovery/retry for failed jobs belongs to M2.6; if users need to retry by re-uploading, the constraint or the policy must change.
+- **Re-importing after a failure:** `UNIQUE(userId, fileHash)` blocks uploading the same file again, even after a `failed` job. Recovery/retry for failed jobs belongs to M2.6, and must account for the trigger that keeps `failed` final (§1.3); if users need to retry by re-uploading, the constraint or the policy must change.

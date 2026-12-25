@@ -13,6 +13,7 @@ import router from "../routes/index.js";
 import migration from "../migrations/001-create-import-schema.js";
 import addOriginalFilename from "../migrations/002-add-import-original-filename.js";
 import addJobLifecycle from "../migrations/003-add-import-job-lifecycle.js";
+import protectFinalStatus from "../migrations/004-protect-final-import-status.js";
 
 db.options.logging = false;
 
@@ -49,6 +50,7 @@ before(async () => {
         await migration.up({ sequelize: db, transaction });
         await addOriginalFilename.up({ sequelize: db, transaction });
         await addJobLifecycle.up({ sequelize: db, transaction });
+        await protectFinalStatus.up({ sequelize: db, transaction });
     });
     const app = express();
     app.use("/api", router);

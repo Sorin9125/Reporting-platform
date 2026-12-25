@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { UniqueConstraintError } from "sequelize";
-import { importJobModel } from "../models/index.js";
+import { Op, UniqueConstraintError } from "sequelize";
+import { importJobModel, rowErrorModel } from "../models/index.js";
 import uploadConfig from "../config/upload.js";
+import { decodeCursor, encodeCursor } from "../utils/cursor.js";
 import notImplemented from "../utils/notImplemented.js";
 import sendError from "../utils/sendError.js";
 import withWriteLock from "../utils/writeLock.js";
@@ -58,6 +59,14 @@ const parsePositiveInt = (value, defaultValue) => {
 // Share of processed rows, from 0 to 1. Rounded down, so 1 means every row.
 const calculateProgress = ({ totalRows, importedRowCount, errorRowCount }) =>
     totalRows === 0 ? 0 : Math.floor(((importedRowCount + errorRowCount) / totalRows) * 10000) / 10000;
+
+// Loads the job named in the URL, or null when the caller may not see it. Someone
+// else's job looks the same as a job that does not exist.
+const findVisibleJob = async ({ params, user }, attributes) => {
+    if (!/^[1-9]\d*$/.test(params.id)) return null;
+    const job = await importJobModel.findByPk(params.id, { attributes });
+    return job && (job.userId === user.id || user.role === "admin") ? job : null;
+};
 
 // Contract: docs/architecture.md §4.3
 const importController = {
@@ -132,16 +141,9 @@ const importController = {
         }
     },
     getImportById: async (req, res) => {
-        if (!/^[1-9]\d*$/.test(req.params.id)) {
-            return sendError(res, 404, "NOT_FOUND", "Import not found");
-        }
-
         try {
-            const job = await importJobModel.findByPk(req.params.id, { attributes: JOB_DETAIL_ATTRIBUTES });
-            // Someone else's job looks the same as a job that does not exist.
-            if (!job || (job.userId !== req.user.id && req.user.role !== "admin")) {
-                return sendError(res, 404, "NOT_FOUND", "Import not found");
-            }
+            const job = await findVisibleJob(req, JOB_DETAIL_ATTRIBUTES);
+            if (!job) return sendError(res, 404, "NOT_FOUND", "Import not found");
             return res.status(200).json({ ...job.toJSON(), progress: calculateProgress(job) });
         } catch (error) {
             console.error("Loading import failed:", error);
@@ -151,8 +153,49 @@ const importController = {
     getImportRecords: async (req, res) => {
         return notImplemented(res, "M3.1");
     },
+    // Row errors in file order. The field and code filters and the descending
+    // sort are added in M3.1.
     getImportErrors: async (req, res) => {
-        return notImplemented(res, "M2.5");
+        const limit = parsePositiveInt(req.query.limit, 50);
+        if (Number.isNaN(limit) || limit > 500) {
+            return sendError(res, 400, "VALIDATION_FAILED", "Request validation failed", [
+                { field: "limit", message: "must be between 1 and 500" },
+            ]);
+        }
+        const cursor = req.query.cursor === undefined ? null : decodeCursor(req.query.cursor);
+        if (req.query.cursor !== undefined && !Number.isSafeInteger(cursor?.v)) {
+            return sendError(res, 400, "INVALID_CURSOR", "The cursor is not valid");
+        }
+
+        try {
+            const job = await findVisibleJob(req, ["id", "userId"]);
+            if (!job) return sendError(res, 404, "NOT_FOUND", "Import not found");
+
+            const where = { importJobId: job.id };
+            // A row number appears once per job, so it needs no id as tie-breaker.
+            if (cursor) where.sourceRowNumber = { [Op.gt]: cursor.v };
+            // One extra row shows whether there is another page.
+            const rows = await rowErrorModel.findAll({
+                where,
+                attributes: ["id", "sourceRowNumber", "issues"],
+                order: [["sourceRowNumber", "ASC"]],
+                limit: limit + 1,
+            });
+            const hasMore = rows.length > limit;
+            const data = rows.slice(0, limit);
+            const last = data.at(-1);
+            return res.status(200).json({
+                data,
+                pagination: {
+                    limit,
+                    nextCursor: hasMore ? encodeCursor(last.sourceRowNumber, last.id) : null,
+                    hasMore,
+                },
+            });
+        } catch (error) {
+            console.error("Listing row errors failed:", error);
+            return sendError(res, 500, "INTERNAL_ERROR", "Unexpected server error");
+        }
     },
 }
 
