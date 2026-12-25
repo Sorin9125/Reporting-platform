@@ -23,6 +23,9 @@ const importJobModel = db.define("import_jobs", {
     totalRows: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0, validate: { min: 0 } },
     importedRowCount: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0, validate: { min: 0 } },
     errorRowCount: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0, validate: { min: 0 } },
+    failureReason: { type: DataTypes.STRING(64), allowNull: true },
+    startedAt: { type: DataTypes.DATE, allowNull: true },
+    finishedAt: { type: DataTypes.DATE, allowNull: true },
 }, {
     freezeTableName: true,
     indexes: [

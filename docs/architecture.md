@@ -29,10 +29,10 @@ flowchart LR
 |---|---|
 | **SPA** (`frontend/`) | Login/register, CSV upload, import history, job progress (polling), row-error inspector, dashboard and export. |
 | **Express API** (`backend/routes`, `backend/controllers`) | Authentication, authorization, input validation, accepting uploads, read-only queries (paginated lists, aggregates, export). Never processes CSV rows inside an HTTP request. |
-| **Import worker** (`backend/services/importWorker.js`, M2.4) | Runs in the API process outside the request cycle. Claims queued jobs, streams and validates CSV records, calls the enrichment service before each batch transaction, writes records/errors, and moves the job to a final state. |
+| **Import worker** (`backend/services/importWorker.js`, M2.4) | Runs in the same Node process but outside the request cycle. Claims `queued` jobs from the database, streams the CSV, calls the enrichment service, writes records in batches, and moves the job to a final state (see §1.2). Per-row errors are added in M2.5. |
 | **SQLite via Sequelize** (`backend/models`, `backend/config/db.js`) | Persistent state, including the job queue itself (the `import_jobs` table). Integrity rules are enforced by constraints and triggers, not only in JavaScript. |
 | **Upload storage** (`backend/middleware/csvUpload.js`, M2.2) | Uploaded files are streamed to `backend/uploads/<sha256>.csv` (`UPLOAD_DIR`), outside the database, so 100k-row files never sit in memory or in a DB column. Identical content always maps to the same file, which is never deleted by the API because an existing job may need it. |
-| **Enrichment client** (`backend/services/enrichment.js`, M2.3) | `enrichBatch({ jobId, batchNumber, rows })`: calls the enrichment service with timeout and bounded retries. Implemented and called by the import worker. |
+| **Enrichment client** (`backend/services/enrichment.js`, M2.3) | `enrichBatch({ jobId, batchNumber, rows })`: calls the enrichment service with timeout and bounded retries. Called by the worker once per batch. |
 | **Enrichment service** (`backend/simulator/`, M2.3) | External validation/enrichment API. A local deterministic simulator (`npm run simulator`) is used for development and tests (see §6). |
 
 ### 1.1 Main flow: upload → asynchronous processing → status
@@ -65,6 +65,20 @@ sequenceDiagram
 
 The HTTP request returns as soon as the job row exists. It never waits for the import to finish (topic requirement: *"paginated reports without holding HTTP requests until completion"*).
 
+### 1.2 Import worker (M2.4)
+
+`backend/server.js` starts the worker once the API is listening. Every `WORKER_POLL_MS` it claims the oldest `queued` jobs until `WORKER_CONCURRENCY` jobs are running; a finished job frees its slot immediately. For each job (`backend/services/importProcessor.js`):
+
+1. **Count:** stream the file once to check the header and the CSV syntax and to set `totalRows`. Progress needs the total, and the database CHECK does not allow more processed rows than `totalRows`.
+2. **Import:** stream the file again. For every `WORKER_BATCH_SIZE` rows, call the enrichment service, then save the records and increase `importedRowCount` in one transaction.
+3. **Finish:** set `completed`, or `failed` with a `failureReason` (§2.2). Batches saved before a failure stay in the database for diagnosis; reports ignore failed jobs (§4.4).
+
+- **Memory:** only the current batch of each running job is in memory, never the whole file.
+- **Write lock:** SQLite allows one writer at a time. In a prototype with five parallel 100k-row jobs, unsynchronized batch transactions made jobs fail with `SQLITE_BUSY`. `backend/utils/writeLock.js` therefore runs the worker's writes and the insert of new jobs one after another. Reading the CSV and calling the enrichment service stay outside the lock, so jobs still overlap. The lock works inside one Node process; between processes only the conditional claim (§5) protects a job.
+- **Row numbers:** the header is row 1, so the first data row has `sourceRowNumber = 2`, as in a spreadsheet. Blank lines are skipped but counted in the numbering.
+- **Until M2.5:** a row that breaks the rules in §2.1 or is rejected by the enrichment service fails the whole job. `partial` is not used yet.
+- **Until M2.6:** a job that is running when the server stops stays `processing`.
+
 ---
 
 ## 2. Domain model summary
@@ -91,6 +105,8 @@ Filtering and aggregation need known fields inside `payload`. Proposed CSV heade
 | `currency` | ISO 4217, 3 letters | required |
 | `description` | string, ≤ 255 chars | optional |
 
+**Header rules:** the columns may be in any order and `description` may be left out. A missing required column, an unknown column or a repeated column fails the job with `INVALID_HEADER`. Spaces around values are removed. A single row may have at most 64 KB.
+
 A valid row is stored as `imported_records.payload`, for example:
 `{ "externalId": "TX-000001", "date": "2026-11-03", "category": "groceries", "amount": 42.5, "currency": "RON", "description": "...", "amountEur": 8.54 }`
 (`amountEur` is added by the enrichment service, see §6).
@@ -105,8 +121,8 @@ The API below exposes some fields that M1.2 does not have yet. They will be adde
 | Column on `import_jobs` | Added by | Purpose |
 |---|---|---|
 | `originalFilename` | M2.2 (done, migration `002`) | Show the uploaded file's name in the history. Nullable, 1–255 chars. |
-| `failureReason` | M2.4 / M2.5 | Why a job ended `failed` (e.g. `INVALID_HEADER`, `ERROR_THRESHOLD_EXCEEDED`, `ENRICHMENT_UNAVAILABLE`, `WORKER_INTERRUPTED`). |
-| `startedAt`, `finishedAt` | M2.4 | Timing shown in the UI and used in capacity measurements. |
+| `failureReason` | M2.4 (done, migration `003`) | Why a job ended `failed`; the database allows it only on failed jobs. Used now: `INVALID_HEADER`, `INVALID_CSV`, `NO_DATA_ROWS`, `SOURCE_FILE_MISSING`, `ENRICHMENT_UNAVAILABLE`, `INTERNAL_ERROR`, and until M2.5 also `ROW_VALIDATION_FAILED` and `ENRICHMENT_REJECTED`. Planned: `ERROR_THRESHOLD_EXCEEDED` (M2.5), `WORKER_INTERRUPTED` (M2.6). |
+| `startedAt`, `finishedAt` | M2.4 (done, migration `003`) | Timing shown in the UI and used in capacity measurements. |
 | `lockedBy`, `heartbeatAt` | M2.6 | Worker lock and heartbeat for crash recovery (ASY). |
 
 Until then, responses simply omit those fields.
@@ -131,7 +147,6 @@ Until then, responses simply omit those fields.
   - **`admin`**: everything a user can do, plus read access to **all** users' imports and the user list.
 - **Object-level checks:** every `/api/imports/:id/...` request loads the job and checks `job.userId === token.sub` (or role `admin`). For a job owned by someone else the API answers **404**, not 403, so it does not reveal that the job exists.
 - Passwords are hashed (bcrypt/argon2, decided in M2.1); `passwordHash` is never returned in any response or log.
-- **Temporary stand-in until M2.1 is merged:** `backend/middleware/devAuth.js` sets `req.user = { id, role }` from an `X-Dev-User-Id` header naming an existing user. It answers `401 UNAUTHENTICATED` when the header is missing/unknown and is always refused when `NODE_ENV=production`. M2.1 replaces it with the JWT middleware that sets the same `req.user` shape.
 - **CORS:** only the SPA origin (`CORS_ORIGIN`, default `http://localhost:5173` for Vite dev) is allowed. Tokens travel in the `Authorization` header, not in cookies, so no CSRF token is needed.
 
 ### 3.3 Error format
@@ -208,7 +223,7 @@ Legend for **Access**: `public` = no token; `user` = any logged-in user, own dat
 | GET | `/api/reports/export` | user / admin | Streamed CSV/JSON export | M3.2 |
 | GET | `/api/users` | admin | List users | M2.1 |
 
-**Skeleton status:** every endpoint above except `/api/users` is already wired in `backend/routes` → `backend/controllers` (`auth`, `import`, `report`). `POST /api/imports` and a basic `GET /api/imports` are implemented (M2.2); the others answer `501 NOT_IMPLEMENTED` until their task replaces the controller body. `backend/tests/routes.test.js` checks the wiring. `/api/users` stays on the existing `/api/user` route until M2.1 renames it.
+**Skeleton status:** every endpoint above except `/api/users` is already wired in `backend/routes` → `backend/controllers` (`auth`, `import`, `report`). `POST /api/imports` and a basic `GET /api/imports` (M2.2) and `GET /api/imports/:id` (M2.4) are implemented; the others answer `501 NOT_IMPLEMENTED` until their task replaces the controller body. `backend/tests/routes.test.js` checks the wiring. `/api/users` stays on the existing `/api/user` route until M2.1 renames it.
 
 ### 4.2 Auth
 
@@ -298,14 +313,15 @@ Polled by the SPA (e.g. every 2 s) until the status is final.
 
 ```json
 {
-  "id": 42, "userId": 7, "status": "processing",
+  "id": 42, "userId": 7, "fileHash": "9f86d0...0f00a08", "originalFilename": "november.csv", "status": "processing",
   "totalRows": 100000, "importedRowCount": 35000, "errorRowCount": 61,
-  "progress": 0.3506,
-  "createdAt": "2026-12-18T10:00:00.000Z", "updatedAt": "2026-12-18T10:00:31.000Z"
+  "progress": 0.3506, "failureReason": null,
+  "createdAt": "2026-12-18T10:00:00.000Z", "updatedAt": "2026-12-18T10:00:31.000Z",
+  "startedAt": "2026-12-18T10:00:01.000Z", "finishedAt": null
 }
 ```
 
-- `progress = (importedRowCount + errorRowCount) / totalRows`, or `0` while `totalRows = 0` (still `queued`, or the worker has not finished counting rows yet). It is computed by the API, not stored.
+- `progress = (importedRowCount + errorRowCount) / totalRows`, or `0` while `totalRows = 0` (still `queued`, or the worker has not finished counting rows yet). It is computed by the API, not stored, and rounded down to 4 decimals, so `1` always means every row.
 - Counters only move forward when a batch transaction commits, so the progress shown always matches what is actually in the database.
 - `404` for an unknown job or a job owned by another user.
 
@@ -443,7 +459,7 @@ stateDiagram-v2
 
 ## 6. External integration contract
 
-The topic requires one external service integration (general spec §3.7). We use an **enrichment/validation service** called by the worker during import, plus an optional **notification webhook** called when a job finishes. In development and tests the enrichment service is a **local deterministic simulator** (M2.3), so failure scenarios are free and reproducible. The webhook is postponed until the worker exists (see §6.2).
+The topic requires one external service integration (general spec §3.7). We use an **enrichment/validation service** called by the worker during import, plus an optional **notification webhook** called when a job finishes. In development and tests the enrichment service is a **local deterministic simulator** (M2.3), so failure scenarios are free and reproducible. The webhook is not implemented yet (see §6.2).
 
 ### 6.1 Enrichment service
 
@@ -497,7 +513,7 @@ Idempotency-Key: job-42-batch-7
 
 ### 6.2 Notification webhook (optional, planned)
 
-> **Not implemented.** Postponed from M2.3 because no job can reach a final state until the worker exists (M2.4).
+> **Not implemented.** Left out of M2.3 and M2.4: it is optional, and the `partial` state it reports does not exist until M2.5.
 
 When a job reaches a final state, the worker sends one event to `NOTIFY_WEBHOOK_URL` (if set). This is also the hook for the optional *scheduled recurring reports* extension.
 
@@ -534,14 +550,15 @@ Environment variables introduced by this design (added to `backend/.env.example`
 | `CORS_ORIGIN` | `http://localhost:5173` | API |
 | `UPLOAD_DIR` | `./uploads` (relative to `backend/`) | upload + worker (M2.2) |
 | `MAX_UPLOAD_MB` | `50` | upload (M2.2) |
-| `WORKER_POLL_MS` | `1000` | worker (M2.4) |
-| `WORKER_BATCH_SIZE` | `1000` | worker (M2.4) |
+| `WORKER_POLL_MS` | `2000` | worker (M2.4) |
+| `WORKER_BATCH_SIZE` | `1000` (also the maximum) | worker (M2.4) |
+| `WORKER_CONCURRENCY` | `5` | worker (M2.4) |
 | `MAX_ERROR_RATE` | `0.10` | error policy (M2.5) |
 | `ENRICHMENT_BASE_URL` | `http://127.0.0.1:4010` | enrichment client and simulator port (M2.3) |
 | `ENRICHMENT_TIMEOUT_MS` | `2000` | enrichment client (M2.3) |
 | `ENRICHMENT_MAX_RETRIES` | `3` | enrichment client (M2.3) |
 | `ENRICHMENT_MODE`, `ENRICHMENT_SEED` | `ok`, `1` | simulator (M2.3) |
-| `NOTIFY_WEBHOOK_URL`, `NOTIFY_WEBHOOK_SECRET` | unset (disabled) | webhook (planned, after M2.4) |
+| `NOTIFY_WEBHOOK_URL`, `NOTIFY_WEBHOOK_SECRET` | unset (disabled) | webhook (planned) |
 
 ---
 

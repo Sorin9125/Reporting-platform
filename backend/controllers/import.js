@@ -5,11 +5,13 @@ import { importJobModel } from "../models/index.js";
 import uploadConfig from "../config/upload.js";
 import notImplemented from "../utils/notImplemented.js";
 import sendError from "../utils/sendError.js";
+import withWriteLock from "../utils/writeLock.js";
 
 const JOB_LIST_ATTRIBUTES = [
     "id", "userId", "fileHash", "originalFilename", "status",
     "totalRows", "importedRowCount", "errorRowCount", "createdAt", "updatedAt",
 ];
+const JOB_DETAIL_ATTRIBUTES = [...JOB_LIST_ATTRIBUTES, "failureReason", "startedAt", "finishedAt"];
 
 // Moves the temporary upload to <UPLOAD_DIR>/<sha256>.csv. Identical content
 // always has the same name, so if the file is already there (same user
@@ -53,6 +55,10 @@ const parsePositiveInt = (value, defaultValue) => {
     return /^[1-9]\d*$/.test(value) ? Number(value) : Number.NaN;
 };
 
+// Share of processed rows, from 0 to 1. Rounded down, so 1 means every row.
+const calculateProgress = ({ totalRows, importedRowCount, errorRowCount }) =>
+    totalRows === 0 ? 0 : Math.floor(((importedRowCount + errorRowCount) / totalRows) * 10000) / 10000;
+
 // Contract: docs/architecture.md §4.3
 const importController = {
     uploadImport: async (req, res) => {
@@ -61,11 +67,12 @@ const importController = {
             await storeUploadedFile(tempPath, sha256);
             // UNIQUE(userId, fileHash) in the database decides whether this is a
             // duplicate, so two simultaneous uploads cannot both create a job.
-            const job = await importJobModel.create({
+            // The write lock makes the insert take turns with the worker's batches.
+            const job = await withWriteLock(() => importJobModel.create({
                 userId: req.user.id,
                 fileHash: sha256,
                 originalFilename,
-            });
+            }));
             res.location(`/api/imports/${job.id}`);
             return res.status(202).json({
                 id: job.id,
@@ -125,7 +132,21 @@ const importController = {
         }
     },
     getImportById: async (req, res) => {
-        return notImplemented(res, "M2.4");
+        if (!/^[1-9]\d*$/.test(req.params.id)) {
+            return sendError(res, 404, "NOT_FOUND", "Import not found");
+        }
+
+        try {
+            const job = await importJobModel.findByPk(req.params.id, { attributes: JOB_DETAIL_ATTRIBUTES });
+            // Someone else's job looks the same as a job that does not exist.
+            if (!job || (job.userId !== req.user.id && req.user.role !== "admin")) {
+                return sendError(res, 404, "NOT_FOUND", "Import not found");
+            }
+            return res.status(200).json({ ...job.toJSON(), progress: calculateProgress(job) });
+        } catch (error) {
+            console.error("Loading import failed:", error);
+            return sendError(res, 500, "INTERNAL_ERROR", "Unexpected server error");
+        }
     },
     getImportRecords: async (req, res) => {
         return notImplemented(res, "M3.1");
