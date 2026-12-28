@@ -256,7 +256,7 @@ Legend for **Access**: `public` = no token; `user` = any logged-in user, own dat
 
 - `201 Created` → `{ "id": 7, "firstName": "Ana", "email": "ana@example.com", "role": "user" }`
 - `400 VALIDATION_FAILED` (missing field, invalid email, password shorter than 8), `409 EMAIL_TAKEN`.
-- The role is always `user`; it can never be set through this endpoint. Admin accounts come from the seed script.
+- The role is always `user`; it can never be set through this endpoint. A test admin comes from the seed script (`npm run seed:db`, see [`testing.md`](testing.md)).
 
 #### `POST /api/auth/login`
 

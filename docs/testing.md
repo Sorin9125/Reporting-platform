@@ -39,3 +39,46 @@ For worker recovery and index experiments, retain before/after evidence and rele
 - Summarize coverage gaps and performance findings; attach or link raw reports rather than relying only on a narrative.
 - Keep load results and capacity conclusions in [`capacity.md`](capacity.md).
 
+## Synthetic data
+
+Implemented in M2.8, in `backend/seeds/`. Run both commands from the `backend` folder; neither one touches `db.sqlite`.
+
+### CSV files: `npm run seed:csv`
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--rows` | `100000` | Data rows per file, without the header |
+| `--error-rate` | `0` | Share of invalid rows, from 0 to 1. The count is exact: `round(rows * error-rate)` |
+| `--seed` | `1` | Seed of the first file. The same options always give the same bytes |
+| `--files` | `1` | Number of files; each further file uses the next seed, so their contents differ |
+| `--out` | `backend/seed-data` | Output folder (ignored by Git) |
+
+Options go after `--`:
+
+```bash
+npm run seed:csv -- --files 5            # five distinct 100k files for the load test
+npm run seed:csv -- --error-rate 0.1     # exactly 10% invalid: the job ends as partial
+npm run seed:csv -- --error-rate 0.11    # above the limit: the job ends as failed
+```
+
+The command prints the size and SHA-256 of every file; record them with the test results. Invalid rows are spread over the whole file and take turns between eight kinds: one for each error code in [`architecture.md`](architecture.md) section 2.1, and one with two problems. A 100,000-row file is about 6 MB. `tests/seed.test.js` pins the hash of a small file, so a change to the generator that would alter recorded datasets fails the tests.
+
+### Database: `npm run seed:db`
+
+Creates `backend/seed.sqlite`, applies the migrations and fills it. The rows go through the real import code and a built-in enrichment simulator, so they are what an upload of the same file would give.
+
+| Job | Owner | File | State |
+|---|---|---|---|
+| 1 | `ana@example.test` | 100,000 rows, 0% invalid | `completed` |
+| 2 | `ana@example.test` | 100,000 rows, 10% invalid | `partial`, 10,000 row errors |
+| 3 | `ana@example.test` | 5,000 rows, 20% invalid | `failed` (`ERROR_THRESHOLD_EXCEEDED`) |
+| 4 | `ana@example.test` | 5,000 rows, 0% invalid | `processing`, as if interrupted before the first batch |
+| 5 | `ana@example.test` | 5,000 rows, 5% invalid | `queued` |
+| 6 | `bogdan@example.test` | 5,000 rows, 0% invalid | `completed` |
+
+`admin@example.test` is the admin. All three accounts use the password `seed-password-123`; it is public, so the command refuses to run with `NODE_ENV=production`.
+
+- **Using it:** start the backend with `DB_STORAGE=seed.sqlite npm run dev`. The worker then imports job 5; start `npm run simulator` first, or that job fails. Job 4 stays `processing` until recovery exists (M2.6).
+- **Starting over:** the command refuses a database that already has users. Stop the backend, delete `backend/seed.sqlite` and run it again.
+- **What is reproducible:** users, jobs with their dates, records and row errors. The job times are fixed values and not measurements. Only the password hash and the creation dates of users, records and row errors differ between runs.
+- **Same file as job 1:** `npm run seed:csv` without options gives the content of job 1, so uploading it as Ana returns `409 DUPLICATE_IMPORT`.

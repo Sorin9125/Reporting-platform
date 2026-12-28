@@ -162,5 +162,9 @@ backend/uploads/
 # Database
 db.sqlite
 
+# Synthetic data (M2.8)
+backend/seed.sqlite
+backend/seed-data/
+
 # IDE settings
 .idea
