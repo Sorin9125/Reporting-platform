@@ -51,7 +51,6 @@ Implemented in M2.8, in `backend/seeds/`. Run both commands from the `backend` f
 | `--error-rate` | `0` | Share of invalid rows, from 0 to 1. The count is exact: `round(rows * error-rate)` |
 | `--seed` | `1` | Seed of the first file. The same options always give the same bytes |
 | `--files` | `1` | Number of files; each further file uses the next seed, so their contents differ |
-| `--out` | `backend/seed-data` | Output folder (ignored by Git) |
 
 Options go after `--`:
 
@@ -61,7 +60,7 @@ npm run seed:csv -- --error-rate 0.1     # exactly 10% invalid: the job ends as 
 npm run seed:csv -- --error-rate 0.11    # above the limit: the job ends as failed
 ```
 
-The command prints the size and SHA-256 of every file; record them with the test results. Invalid rows are spread over the whole file and take turns between eight kinds: one for each error code in [`architecture.md`](architecture.md) section 2.1, and one with two problems. A 100,000-row file is about 6 MB. `tests/seed.test.js` pins the hash of a small file, so a change to the generator that would alter recorded datasets fails the tests.
+The files are written to `backend/seed-data` (ignored by Git). The command prints the size and SHA-256 of every file; record them with the test results. Invalid rows are spread over the whole file and take turns between eight kinds: one for each error code in [`architecture.md`](architecture.md) section 2.1, and one with two problems. A 100,000-row file is about 6 MB. `tests/seed.test.js` pins the hash of a small file, so a change to the generator that would alter recorded datasets fails the tests.
 
 ### Database: `npm run seed:db`
 
