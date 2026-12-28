@@ -21,6 +21,8 @@ import migration from "../migrations/001-create-import-schema.js";
 import addOriginalFilename from "../migrations/002-add-import-original-filename.js";
 import addJobLifecycle from "../migrations/003-add-import-job-lifecycle.js";
 import protectFinalStatus from "../migrations/004-protect-final-import-status.js";
+import addWorkerLeases from "../migrations/005-add-worker-leases.js";
+import { recoverExpiredJobs } from "../services/importWorker.js";
 
 db.options.logging = false;
 
@@ -106,6 +108,7 @@ before(async () => {
         await addOriginalFilename.up({ sequelize: db, transaction });
         await addJobLifecycle.up({ sequelize: db, transaction });
         await protectFinalStatus.up({ sequelize: db, transaction });
+        await addWorkerLeases.up({ sequelize: db, transaction });
     });
     user = await createUser();
 
@@ -347,6 +350,55 @@ test("simultaneous claims never take the same job twice", async () => {
     const claims = await Promise.all(Array.from({ length: 5 }, () => claimNextJob()));
     const claimedIds = claims.filter(Boolean).map((job) => job.id).sort((a, b) => a - b);
     assert.deepEqual(claimedIds, jobs.map((job) => job.id));
+});
+
+test("an expired worker lease resumes from the last committed batch and fences the old worker", async () => {
+    const { id } = await createJob(csv(validRows(25)));
+    let releaseOldWorker;
+    let blocked;
+    const reachedSecondBatch = new Promise((resolve) => { blocked = resolve; });
+    onEnrichment = (req, res, next) => {
+        if (req.get("Idempotency-Key") === `job-${id}-batch-2`) {
+            blocked();
+            return new Promise((resolve) => { releaseOldWorker = () => { next(); resolve(); }; });
+        }
+        return next();
+    };
+
+    const staleClaim = await claimNextJob();
+    const staleRun = processImportJob(staleClaim, { batchSize: 10 });
+    await reachedSecondBatch;
+    const halfway = await importJobModel.findByPk(id);
+    assert.deepEqual([halfway.importedRowCount, halfway.lastCommittedRow], [10, 11]);
+
+    await importJobModel.update({ lockedUntil: new Date(Date.now() - 10_000) }, { where: { id } });
+    assert.equal(await recoverExpiredJobs(), 1);
+    const recoveredClaim = await claimNextJob();
+    assert.equal(recoveredClaim.id, id);
+    assert.equal(recoveredClaim.attemptCount, 2);
+    onEnrichment = (req, res, next) => next();
+    await processImportJob(recoveredClaim, { batchSize: 10 });
+
+    releaseOldWorker();
+    await staleRun;
+    const finalJob = await importJobModel.findByPk(id);
+    assert.deepEqual([finalJob.status, finalJob.importedRowCount, finalJob.errorRowCount], ["completed", 25, 0]);
+    assert.equal(finalJob.attemptCount, 2);
+    assert.equal((await recordsOf(id)).length, 25);
+    assert.deepEqual(enrichmentCalls, [
+        `job-${id}-batch-1`, `job-${id}-batch-2`, `job-${id}-batch-2`, `job-${id}-batch-3`,
+    ]);
+});
+
+test("an expired job at its attempt limit fails with a recovery reason", async () => {
+    const job = await createJob(csv(validRows(1)), {
+        status: "processing", attemptCount: 3, lockedBy: "dead-worker",
+        lockedUntil: new Date(Date.now() - 10_000),
+    });
+    await recoverExpiredJobs({ maxAttempts: 3 });
+    await job.reload();
+    assert.deepEqual([job.status, job.failureReason, job.lockedBy, job.lockedUntil], ["failed", "WORKER_CRASHED", null, null]);
+    assert.ok(job.finishedAt);
 });
 
 test("the write lock runs writes one at a time and survives a failed one", async () => {

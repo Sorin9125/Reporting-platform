@@ -76,7 +76,10 @@ The HTTP request returns as soon as the job row exists. It never waits for the i
 - **Memory:** only the current batch of each running job is in memory, never the whole file.
 - **Write lock:** SQLite allows one writer at a time. In a prototype with five parallel 100k-row jobs, unsynchronized batch transactions made jobs fail with `SQLITE_BUSY`. `backend/utils/writeLock.js` therefore runs the worker's writes and the insert of new jobs one after another. Reading the CSV and calling the enrichment service stay outside the lock, so jobs still overlap. The lock works inside one Node process; between processes only the conditional claim (§5) protects a job.
 - **Row numbers:** the header is row 1, so the first data row has `sourceRowNumber = 2`, as in a spreadsheet. Blank lines are skipped but counted in the numbering.
-- **Until M2.6:** a job that is running when the server stops stays `processing`.
+- **Crash recovery (M2.6):** every claim has a 60-second lease and a UUID fencing token. The worker heartbeats every 15 seconds. The poller requeues expired jobs while attempts remain; after three claims it marks them `failed` with `WORKER_CRASHED`.
+- **Resume point:** each committed transaction stores `lastCommittedRow` with its records, row errors, and counters. Recovery streams the source again, skips committed rows, and resumes with the stable enrichment batch key. A batch that has not committed leaves no partial database effects.
+- **Fencing:** heartbeat, batch commit, and terminal updates require the current token and an unexpired lease according to SQLite time. A stale worker cannot save a batch or overwrite a recovered job.
+- **Legacy recovery:** a `processing` row without a lease cannot prove where its work stopped, so recovery marks it failed with `WORKER_CRASHED` instead of replaying rows that might already have been written before migration `005`.
 
 ### 1.3 Row validation and error policy (M2.5)
 
@@ -134,18 +137,18 @@ Codes in `row_errors.issues`:
 An invalid row is stored as `row_errors.issues`, for example:
 `[{ "field": "amount", "code": "NOT_A_NUMBER", "message": "amount must be a number, such as 42.5", "value": "12.5x" }]`
 
-### 2.2 Planned schema additions
+### 2.2 Schema additions
 
-The API below exposes some fields that M1.2 does not have yet. They will be added by migrations in later tasks:
+The API and worker use the following lifecycle fields, added by incremental migrations after the initial schema:
 
 | Column on `import_jobs` | Added by | Purpose |
 |---|---|---|
 | `originalFilename` | M2.2 (done, migration `002`) | Show the uploaded file's name in the history. Nullable, 1–255 chars. |
-| `failureReason` | M2.4 (done, migration `003`) | Why a job ended `failed`; the database allows it only on failed jobs. Used now: `INVALID_HEADER`, `INVALID_CSV`, `NO_DATA_ROWS`, `SOURCE_FILE_MISSING`, `ENRICHMENT_UNAVAILABLE`, `ERROR_THRESHOLD_EXCEEDED` (M2.5), `INTERNAL_ERROR`. Planned: `WORKER_INTERRUPTED` (M2.6). |
+| `failureReason` | M2.4 (done, migration `003`) | Why a job ended `failed`; the database allows it only on failed jobs. Used now: `INVALID_HEADER`, `INVALID_CSV`, `NO_DATA_ROWS`, `SOURCE_FILE_MISSING`, `ENRICHMENT_UNAVAILABLE`, `ERROR_THRESHOLD_EXCEEDED` (M2.5), `INTERNAL_ERROR`, `WORKER_CRASHED` (M2.6). |
 | `startedAt`, `finishedAt` | M2.4 (done, migration `003`) | Timing shown in the UI and used in capacity measurements. |
-| `lockedBy`, `heartbeatAt` | M2.6 | Worker lock and heartbeat for crash recovery (ASY). |
-
-Until then, responses simply omit those fields.
+| `lockedBy`, `lockedUntil`, `heartbeatAt` | M2.6 (migration `005`) | Per-claim fencing token and lease timestamps. Lease comparisons use SQLite time. |
+| `attemptCount` | M2.6 (migration `005`) | Number of claims; recovery fails the job once `WORKER_MAX_ATTEMPTS` is reached. |
+| `lastCommittedRow` | M2.6 (migration `005`) | Source row number at the end of the last atomic batch commit; recovery skips through this checkpoint. |
 
 ---
 
@@ -469,11 +472,12 @@ stateDiagram-v2
 | Transition | Actor | Condition | Enforced by |
 |---|---|---|---|
 | → `queued` | API (upload) | new `(userId, fileHash)` | `UNIQUE(userId, fileHash)` |
-| `queued` → `processing` | worker | atomic claim: `UPDATE ... SET status='processing' WHERE id=? AND status='queued'` (affected rows = 1) | conditional update (no double claim) |
+| `queued` → `processing` | worker | atomic claim sets a fresh token, increments attempts, and creates a lease | conditional update (no double claim) |
 | `processing` → `completed` | worker | `errorRowCount = 0` and `importedRowCount = totalRows` | DB CHECK |
 | `processing` → `partial` | worker | `errorRowCount > 0`, all rows accounted for, error rate ≤ `MAX_ERROR_RATE` | DB CHECK (counts) + worker (threshold, M2.5) |
 | `processing` → `failed` | worker / recovery | any failure reason in §2.2 | worker; `failed` is never shown as `completed` because `completed` is only allowed by the CHECK when every row was imported |
-| `processing` → `queued` | recovery on startup | heartbeat expired and the job can be resumed | M2.6 (details in the ASY ADR, M1.4) |
+| `processing` → `queued` | worker recovery poll | lease expired and attempts remain; resume from `lastCommittedRow` | migration `005`, `recoverExpiredJobs()` |
+| `processing` → `failed` | worker recovery poll | lease expired and maximum attempts reached | migration `005`, `recoverExpiredJobs()` (`WORKER_CRASHED`) |
 
 `completed`, `partial` and `failed` are final: no endpoint changes them, and the API has no endpoint to set a status directly. Clients only read the status.
 
@@ -529,7 +533,7 @@ Idempotency-Key: job-42-batch-7
 | Missing `rowNumber`, malformed result or unreadable JSON in the response | Treated as a failed call and retried. |
 | Retries exhausted | `enrichBatch` throws an `EnrichmentError` with `code = ENRICHMENT_UNAVAILABLE`. Nothing from the batch is stored and the job ends `failed` with that code as `failureReason`. Rows are never imported half-enriched. |
 
-**Order of work in the worker (M2.4):** call `enrichBatch` **before** opening the batch transaction. With the default settings a batch that keeps timing out takes about 10 s to fail (4 calls × 2 s plus backoff), and up to about 23 s if the service also asks for the longest accepted `Retry-After`. SQLite allows one writer at a time, so waiting inside a transaction would block uploads and other jobs. The lock expiry in M2.6 must be longer than this.
+**Order of work in the worker (M2.4):** call `enrichBatch` **before** opening the batch transaction. With the default settings a batch that keeps timing out takes about 10 s to fail (4 calls × 2 s plus backoff), and up to about 23 s if the service also asks for the longest accepted `Retry-After`. SQLite allows one writer at a time, so waiting inside a transaction would block uploads and other jobs. The 60-second lease exceeds that timeout; the 15-second heartbeat extends it during longer processing.
 
 **Simulator** (`ENRICHMENT_MODE`): `ok` (default) · `timeout` (never answers in time) · `error` (always 500) · `rate_limit` (429 with `Retry-After: 1`) · `duplicate` (repeats some results) · `flaky` (the first `ENRICHMENT_SEED` calls for each `Idempotency-Key` fail with 500, then calls succeed). Tests can also force a mode for one call with the header `X-Simulate: <mode>`. Exchange rates in the simulator are a fixed table (EUR, RON, USD, GBP, CHF, PLN, HUF), so results are reproducible; any other currency is rejected. The simulator accepts at most 1,000 rows per call, so `WORKER_BATCH_SIZE` must not exceed that.
 
@@ -575,6 +579,9 @@ Environment variables introduced by this design (added to `backend/.env.example`
 | `WORKER_POLL_MS` | `2000` | worker (M2.4) |
 | `WORKER_BATCH_SIZE` | `1000` (also the maximum) | worker (M2.4) |
 | `WORKER_CONCURRENCY` | `5` | worker (M2.4) |
+| `WORKER_LEASE_MS` | `60000` | worker lease TTL (M2.6) |
+| `WORKER_HEARTBEAT_MS` | `15000` | worker heartbeat interval; must be shorter than lease TTL (M2.6) |
+| `WORKER_MAX_ATTEMPTS` | `3` | maximum claims before crash recovery marks the job failed (M2.6) |
 | `MAX_ERROR_RATE` | `0.10` (0 to 1) | error policy (M2.5) |
 | `ENRICHMENT_BASE_URL` | `http://127.0.0.1:4010` | enrichment client and simulator port (M2.3) |
 | `ENRICHMENT_TIMEOUT_MS` | `2000` | enrichment client (M2.3) |
@@ -588,4 +595,4 @@ Environment variables introduced by this design (added to `backend/.env.example`
 
 - **M1.4 (ADRs):** in-process worker vs. persistent queue, resume vs. fail after a crash, offset vs. cursor pagination, which composite/expression indexes to add.
 - **M1.5:** finalize the CSV columns in §2.1.
-- **Re-importing after a failure:** `UNIQUE(userId, fileHash)` blocks uploading the same file again, even after a `failed` job. Recovery/retry for failed jobs belongs to M2.6, and must account for the trigger that keeps `failed` final (§1.3); if users need to retry by re-uploading, the constraint or the policy must change.
+- **Manual retry after a final failure:** `UNIQUE(userId, fileHash)` blocks uploading the same file again, and final `failed` jobs cannot be reopened. M2.6 only retries jobs whose worker lease expires before the attempt limit. A user-facing/manual retry policy would need a separate design change.
