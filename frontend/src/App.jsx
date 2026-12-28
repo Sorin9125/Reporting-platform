@@ -15,7 +15,7 @@ function App() {
       <Route element={user ? <Workspace /> : <Navigate to="/login" replace />}>
         <Route path="/" element={<Navigate to="/imports" replace />} />
         <Route path="/imports" element={<Page title="Imports" description="Upload and track your data imports." />} />
-        <Route path="/reports" element={<Page title="Reports" description="Explore summaries from your processed data." />} />
+        <Route path="/reports" element={<ReportsPage />} />
         <Route path="/users" element={user?.role === "admin" ? <UsersPage /> : <Navigate to="/imports" replace />} />
         <Route path="*" element={<Page title="Page not found" description="The page you’re looking for doesn’t exist." />} />
       </Route>
@@ -102,6 +102,59 @@ function UsersPage() {
       {error ? <p className="form-error" role="alert">{error}</p> : <div className="user-list">{users.map((item) => <div className="user-row" key={item.id}><strong>{item.firstName}</strong><span>{item.email}</span><span className="role-pill">{item.role}</span></div>)}</div>}
     </section>
   );
+}
+
+function ReportsPage() {
+  const { user } = useAuth();
+  const [filters, setFilters] = useState({ groupBy: "category", dateFrom: "", dateTo: "", category: "", currency: "", importJobId: "", userId: "" });
+  const [report, setReport] = useState(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const params = () => Object.fromEntries(Object.entries(filters).filter(([key, value]) => key !== "groupBy" && value && !(filters.groupBy === "status" && ["category", "currency"].includes(key))));
+
+  async function load(event) {
+    event?.preventDefault(); setBusy(true); setError("");
+    try {
+      const query = new URLSearchParams({ ...params(), groupBy: filters.groupBy });
+      setReport(await apiRequest(`/reports/aggregates?${query}`));
+    } catch (requestError) { setError(requestError.message); }
+    finally { setBusy(false); }
+  }
+
+  async function download(format) {
+    setError("");
+    try {
+      const query = new URLSearchParams({ ...params(), format });
+      const blob = await apiDownload(`/reports/export?${query}`);
+      const url = URL.createObjectURL(blob); const link = document.createElement("a");
+      link.href = url; link.download = `report.${format}`; link.click(); URL.revokeObjectURL(url);
+    } catch (requestError) { setError(requestError.message); }
+  }
+
+  return <section className="page"><div className="eyebrow">ANALYTICS</div><h1>Reports</h1><p className="page-description">Summaries and filtered exports from your completed imports.</p>
+    <form className="report-filters" onSubmit={load}>
+      <label>Group by<select value={filters.groupBy} onChange={(event) => setFilters({ ...filters, groupBy: event.target.value })}><option value="category">Category</option><option value="currency">Currency</option><option value="day">Day</option><option value="month">Month</option><option value="status">Import status</option></select></label>
+      <label>From<input type="date" value={filters.dateFrom} onChange={(event) => setFilters({ ...filters, dateFrom: event.target.value })} /></label>
+      <label>Through<input type="date" value={filters.dateTo} onChange={(event) => setFilters({ ...filters, dateTo: event.target.value })} /></label>
+      <label>Import ID<input inputMode="numeric" pattern="[1-9][0-9]*" value={filters.importJobId} onChange={(event) => setFilters({ ...filters, importJobId: event.target.value })} /></label>
+      <label>Category<input maxLength="255" disabled={filters.groupBy === "status"} value={filters.category} onChange={(event) => setFilters({ ...filters, category: event.target.value })} /></label>
+      <label>Currency<input maxLength="255" disabled={filters.groupBy === "status"} value={filters.currency} onChange={(event) => setFilters({ ...filters, currency: event.target.value })} /></label>
+      {user.role === "admin" && <label>User ID<input inputMode="numeric" pattern="[1-9][0-9]*" value={filters.userId} onChange={(event) => setFilters({ ...filters, userId: event.target.value })} /></label>}
+      <button className="primary-button" disabled={busy}>{busy ? "Loading…" : "Apply filters"}</button>
+    </form>
+    {error && <p className="form-error" role="alert">{error}</p>}
+    <div className="report-actions"><button className="text-button" onClick={() => download("csv")}>Download CSV</button><button className="text-button" onClick={() => download("json")}>Download JSON</button></div>
+    {report ? <div className="report-table-wrap"><table className="report-table"><thead><tr><th>{report.groupBy}</th><th>Count</th>{report.groupBy !== "status" && <><th>Total EUR</th><th>Average EUR</th></>}</tr></thead><tbody>{report.data.map((row) => <tr key={row.key}><td>{row.key || "(empty)"}</td><td>{row.count}</td>{report.groupBy !== "status" && <><td>{Number(row.sumAmountEur).toFixed(2)}</td><td>{Number(row.avgAmountEur).toFixed(2)}</td></>}</tr>)}</tbody></table>{report.data.length === 0 && <p className="report-empty">No matching records.</p>}</div> : <div className="empty-panel"><div className="panel-icon">↗</div><h2>Run a report</h2><p>Choose grouping and filters to view the summary.</p></div>}
+  </section>;
+}
+
+async function apiDownload(path) {
+  const headers = new Headers(); const token = sessionStorage.getItem("reporting-token");
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const response = await fetch(`${import.meta.env.VITE_API_BASE_URL || "http://localhost:3000/api"}${path}`, { headers });
+  if (response.status === 401 && token) { sessionStorage.removeItem("reporting-token"); window.dispatchEvent(new Event("reporting-auth-expired")); }
+  if (!response.ok) { const body = await response.json().catch(() => null); throw new Error(body?.error?.message || "The export could not be completed."); }
+  return response.blob();
 }
 
 function Page({ title, description }) {

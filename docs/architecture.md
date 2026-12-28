@@ -98,6 +98,8 @@ Defined in M1.2. Repeated here only as far as the API depends on it.
 | `imported_records` | `id`, `importJobId`, `sourceRowNumber`, `payload` (JSON object) | `UNIQUE(importJobId, sourceRowNumber)`; a row cannot be both a record and an error (triggers). |
 | `row_errors` | `id`, `importJobId`, `sourceRowNumber`, `issues` (non-empty JSON array) | `UNIQUE(importJobId, sourceRowNumber)`. |
 
+Migration `005-add-reporting-indexes.js` adds a job/time/status index, a composite `(importJobId, id)` keyset index, and JSON expression indexes for record date/category/currency filters. The simple job-only record index is dropped because the composite index has the same leading key and also supports ordered export chunks.
+
 ### 2.1 CSV row format (draft, to be finalized in M1.5)
 
 Filtering and aggregation need known fields inside `payload`. Proposed CSV header:
@@ -404,7 +406,7 @@ Records can be read while the job is still `processing` (they show the batches c
 
 Reports only use data from jobs whose status is **`completed` or `partial`**. Rows of `queued`, `processing` and `failed` jobs are always excluded, so a failed or unfinished import can never show up in a chart or export as if it were done.
 
-#### `GET /api/reports/aggregates`
+#### `GET /api/reports/aggregates` (M3.2)
 
 | Query param | Values |
 |---|---|
@@ -415,6 +417,9 @@ Reports only use data from jobs whose status is **`completed` or `partial`**. Ro
 
 - `groupBy=category|currency|day|month` groups **imported records** (`GROUP BY` in SQL, never in JavaScript) and returns `count`, `sumAmountEur`, `avgAmountEur`.
 - `groupBy=status` groups **import jobs** and returns the number of jobs per status (dashboard "job health" chart). This one includes all statuses.
+- `dateFrom` and `dateTo` are inclusive UTC calendar dates. Category and currency filters apply to imported record payloads; they are not valid with `groupBy=status`.
+- Regular users are always scoped to their own jobs. `userId` is admin-only. A missing or foreign `importJobId` returns the same `404` response.
+- Record groups only include rows from `completed` and `partial` jobs. Status groups include every job status.
 
 `200 OK` (`groupBy=category`):
 
@@ -430,11 +435,13 @@ Reports only use data from jobs whose status is **`completed` or `partial`**. Ro
 
 `400` for a missing or unknown `groupBy`.
 
-#### `GET /api/reports/export`
+#### `GET /api/reports/export` (M3.2)
 
-- Same filters as `/api/reports/aggregates` (without `groupBy`), plus `format=csv` (default) or `format=json`.
-- The response is **streamed**: rows are read from SQLite in chunks (keyset, e.g. 1,000 at a time) and written to the response, so the export of 100k rows never builds the whole file in memory.
-- Headers: `Content-Type: text/csv; charset=utf-8` (or `application/json`) and `Content-Disposition: attachment; filename="report-2026-12-18.csv"`.
+- Same record filters as `/api/reports/aggregates` (without `groupBy`), plus `format=csv` (default) or `format=json`. Aggregate and export filters share the same validation and SQL predicates.
+- The response is **streamed**: records are read in 1,000-row keyset chunks inside one SQLite read transaction and written with HTTP backpressure. JSON is an incrementally written array; neither format builds the export in memory.
+- Exports are limited to 1,000,000 rows (`413 EXPORT_LIMIT_EXCEEDED` above the cap). Rows are ordered by the immutable primary key. The read transaction gives all chunks one SQLite snapshot.
+- CSV includes a UTF-8 BOM, quotes every cell, doubles embedded quotes, preserves commas and line breaks, and prefixes formula-like text cells with an apostrophe. Numeric values are not rewritten.
+- Headers: `Content-Type: text/csv; charset=utf-8` or `application/json; charset=utf-8`, and `Content-Disposition: attachment; filename="report-2026-12-18.csv"`.
 - `409 JOB_NOT_FINISHED` if `importJobId` points to a job that is not `completed`/`partial`.
 
 ### 4.5 Admin

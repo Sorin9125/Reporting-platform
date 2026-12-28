@@ -25,6 +25,7 @@ The worker adds `amountEur` through enrichment; it is not an input column. Gener
 - Use the local deterministic enrichment simulator in `ok` mode for the baseline. Run timeout, error, rate-limit, duplicate-result, and flaky modes as fault scenarios, not in the baseline throughput run.
 - The worker batch size is **1,000 rows** by default. Record any override and keep it fixed across comparisons.
 - After processing, exercise representative paginated record/error queries, filtered report aggregates, and a streamed export. Record query parameters and page sizes.
+- The report export is capped at 1,000,000 rows and streams a SQLite snapshot in keyset chunks of 1,000. Record JSON and CSV throughput separately; include a deliberately slow client to observe backpressure and database read-lock duration.
 - Measure upload acknowledgement from completion of the request body to receipt of the `202` response. Measure processing from accepted job creation to terminal state. This separates network/file transfer from server acknowledgement while preserving full upload duration as a separately reported measurement.
 
 ## Benchmark parameters and acceptance targets
