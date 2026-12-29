@@ -11,6 +11,8 @@
     "dev": "nodemon server.js",
     "simulator": "node simulator/server.js",
     "db:migrate": "node migrations/run.js",
+    "seed:csv": "node seeds/generateCsv.js",
+    "seed:db": "node --import ./seeds/seedEnv.js migrations/run.js && node seeds/seedDb.js",
     "test": "node --test"
   },
   "dependencies": {
