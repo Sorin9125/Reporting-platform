@@ -7,8 +7,9 @@ import processImportJob from "./importProcessor.js";
 // Takes the oldest queued job and marks it as processing. Resolves to null when
 // the queue is empty. The status condition in the UPDATE makes the claim atomic:
 // if another worker was faster, no row changes and the next job is tried.
-const claimNextJob = async () => {
+const claimNextJob = async (shouldStop = () => false) => {
     for (;;) {
+        if (shouldStop()) return null;
         const job = await importJobModel.findOne({
             where: { status: "queued" },
             attributes: ["id", "fileHash"],
@@ -16,12 +17,23 @@ const claimNextJob = async () => {
             logging: false,
         });
         if (!job) return null;
+        if (shouldStop()) return null;
 
+        const startedAt = new Date();
         const [claimed] = await withWriteLock(() => importJobModel.update(
-            { status: "processing", startedAt: new Date() },
+            { status: "processing", startedAt },
             { where: { id: job.id, status: "queued" }, logging: false },
         ));
-        if (claimed === 1) return job;
+        if (claimed === 1) {
+            if (!shouldStop()) return job;
+            // stop() may have been called while the claim UPDATE was in flight.
+            // Return our unstarted claim to the queue before the loop exits.
+            await withWriteLock(() => importJobModel.update(
+                { status: "queued", startedAt: null },
+                { where: { id: job.id, status: "processing", startedAt }, logging: false },
+            ));
+            return null;
+        }
     }
 };
 
@@ -47,7 +59,7 @@ const startImportWorker = ({
 
     const fillFreeSlots = async () => {
         while (!stopped && running.size < concurrency) {
-            const job = await claimNextJob();
+            const job = await claimNextJob(() => stopped);
             if (!job) return;
             const task = run(job).finally(() => {
                 running.delete(task);

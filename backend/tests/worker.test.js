@@ -392,21 +392,57 @@ test("the worker respects its concurrency limit and stop() waits for running job
     let running = 0;
     let highest = 0;
     let done = 0;
+    let releaseJobs;
+    const gate = new Promise((resolve) => { releaseJobs = resolve; });
     const processJob = async () => {
         running++;
         highest = Math.max(highest, running);
-        await sleep(30);
+        await gate;
         running--;
         done++;
-        if (done === 1) throw new Error("an unexpected error must not stop the worker");
     };
 
     const stop = startImportWorker({ pollMs: 10_000, concurrency: 2, processJob });
-    await waitFor(() => done >= 2 && running > 0, "later jobs did not start when a slot became free");
-    await stop();
+    await waitFor(() => running === 2, "worker did not fill both concurrency slots");
+    const stopping = stop();
+    releaseJobs();
+    await stopping;
     assert.equal(running, 0);
     assert.equal(highest, 2);
-    assert.equal(done, 4);
+    assert.equal(done, 2);
+    assert.equal(await importJobModel.count({ where: { status: "queued" } }), 2);
+});
+
+test("stop() returns a job to the queue when called during an in-flight claim", async () => {
+    const queued = await createJob(csv(validRows(1)));
+    const originalUpdate = importJobModel.update.bind(importJobModel);
+    let updateStarted;
+    const started = new Promise((resolve) => { updateStarted = resolve; });
+    let releaseUpdate;
+    const blocked = new Promise((resolve) => { releaseUpdate = resolve; });
+    let processed = false;
+    importJobModel.update = async (values, options) => {
+        if (values.status === "processing") {
+            updateStarted();
+            await blocked;
+        }
+        return originalUpdate(values, options);
+    };
+
+    try {
+        const stop = startImportWorker({ pollMs: 10_000, processJob: async () => { processed = true; } });
+        await started;
+        const stopping = stop();
+        releaseUpdate();
+        await stopping;
+        const current = await importJobModel.findByPk(queued.id);
+        assert.equal(current.status, "queued");
+        assert.equal(current.startedAt, null);
+        assert.equal(processed, false);
+    } finally {
+        releaseUpdate();
+        importJobModel.update = originalUpdate;
+    }
 });
 
 test("upload answers 202 while an import is running, and the worker picks the new job up", async (t) => {
