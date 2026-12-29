@@ -61,31 +61,32 @@ const claimNextJob = async (shouldStop = () => false) => {
 
 const startImportWorker = ({ pollMs = workerConfig.pollMs, concurrency = workerConfig.concurrency, processJob = processImportJob } = {}) => {
     const running = new Set();
-    let stopped = false;
+    const stopController = new AbortController();
+    const isStopped = () => stopController.signal.aborted;
     let pause = new AbortController();
     const run = async (job) => {
         try { await processJob(job); }
         catch (error) { console.error(`Import job ${job.id} could not be updated:`, error); }
     };
     const fillFreeSlots = async () => {
-        while (!stopped && running.size < concurrency) {
-            const job = await claimNextJob(() => stopped);
+        while (!isStopped() && running.size < concurrency) {
+            const job = await claimNextJob(isStopped);
             if (!job) return;
             const task = run(job).finally(() => { running.delete(task); pause.abort(); });
             running.add(task);
         }
     };
     const loop = async () => {
-        while (!stopped) {
+        while (!isStopped()) {
             pause = new AbortController();
             try { await fillFreeSlots(); }
             catch (error) { console.error("Checking for queued imports failed:", error); }
-            if (!stopped) await sleep(pollMs, undefined, { signal: pause.signal }).catch(() => {});
+            if (!isStopped()) await sleep(pollMs, undefined, { signal: pause.signal }).catch(() => {});
         }
         await Promise.all(running);
     };
     const finished = loop();
-    return () => { stopped = true; pause.abort(); return finished; };
+    return () => { stopController.abort(); pause.abort(); return finished; };
 };
 
 export { claimNextJob, recoverExpiredJobs };
