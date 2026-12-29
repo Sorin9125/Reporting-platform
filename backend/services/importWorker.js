@@ -27,9 +27,11 @@ const recoverExpiredJobs = async ({ maxAttempts = workerConfig.maxAttempts } = {
 
 // A random per-claim owner is also the fencing token. Every write and terminal
 // transition checks it, so a worker that wakes after lease loss cannot commit.
-const claimNextJob = async () => {
+const claimNextJob = async (shouldStop = () => false) => {
+    if (shouldStop()) return null;
     await recoverExpiredJobs();
     for (;;) {
+        if (shouldStop()) return null;
         const job = await importJobModel.findOne({
             where: { status: "queued" }, attributes: ["id", "fileHash", "lastCommittedRow", "importedRowCount", "errorRowCount", "totalRows", "attemptCount"],
             order: [["createdAt", "ASC"], ["id", "ASC"]], logging: false,
@@ -41,6 +43,15 @@ const claimNextJob = async () => {
             startedAt: literal("COALESCE(startedAt, CURRENT_TIMESTAMP)"), attemptCount: literal('"attemptCount" + 1'),
         }, { where: { id: job.id, status: "queued" }, logging: false }));
         if (claimed === 1) {
+            if (shouldStop()) {
+                // stop() may run while the lease claim is in flight. Fence the
+                // rollback with lockedBy so only this unstarted claim is reset.
+                await withWriteLock(() => importJobModel.update({
+                    status: "queued", lockedBy: null, lockedUntil: null, heartbeatAt: null,
+                    attemptCount: job.attemptCount,
+                }, { where: { id: job.id, status: "processing", lockedBy }, logging: false }));
+                return null;
+            }
             job.lockedBy = lockedBy;
             job.attemptCount += 1;
             return job;
@@ -58,7 +69,7 @@ const startImportWorker = ({ pollMs = workerConfig.pollMs, concurrency = workerC
     };
     const fillFreeSlots = async () => {
         while (!stopped && running.size < concurrency) {
-            const job = await claimNextJob();
+            const job = await claimNextJob(() => stopped);
             if (!job) return;
             const task = run(job).finally(() => { running.delete(task); pause.abort(); });
             running.add(task);
