@@ -13,6 +13,15 @@ This plan turns the platform requirements into a repeatable test matrix. Tests u
 
 Report backend statement coverage of at least **70%** and branch coverage of at least **60%**. These are project targets, not substitutes for scenario tests. Report the tool, command, report artifact, and measured percentages. Exclude generated code, dependencies, migrations, and configuration only when justified; list exclusions and identify important uncovered behavior and its risk.
 
+### Initial M2 coverage
+
+- **Tool:** Node.js built-in test runner coverage (`--experimental-test-coverage`), Node.js v24.22.1.
+- **Command:** from `backend/`, run `npm run test:coverage`.
+- **Artifact:** `backend/coverage/coverage-report.txt` (generated and ignored by Git; rerun the command to refresh it).
+- **Result (2026-12-30):** 94.25% line coverage and 86.31% branch coverage across 124 passing tests. Node reports line coverage rather than per-statement coverage; line coverage is used as the available statement-coverage proxy for this initial report. Both reported metrics exceed the project targets of 70% and 60%.
+- **Exclusions:** no project source exclusions are configured. The report includes migrations and configuration, while installed dependencies are not instrumented by the test runner.
+- **Remaining gaps:** the aggregate clears both targets, but individual low-coverage areas include enrichment, upload, and worker configuration branches, plus placeholder report behavior. Those gaps do not replace the scenario-level requirements; report and export workflows remain planned for M3.
+
 ## Test matrix
 
 | Area | Scenarios | Expected result |
@@ -35,6 +44,7 @@ For worker recovery and index experiments, retain before/after evidence and rele
 
 - Use deterministic fixtures for boundary tests and seed data for large-volume tests. Record seed/generator version and parameters so another team can recreate the dataset.
 - Run unit and integration suites against isolated state; reset the database and simulator state between scenarios where necessary.
+- Run `npm run test:coverage` from `backend/` to run the suite with coverage thresholds and refresh the text report.
 - Record command, date, runtime/database versions, configuration, and pass/fail result for each suite.
 - Summarize coverage gaps and performance findings; attach or link raw reports rather than relying only on a narrative.
 - Keep load results and capacity conclusions in [`capacity.md`](capacity.md).

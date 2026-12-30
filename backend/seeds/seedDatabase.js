@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
 import enrichmentConfig from "../config/enrichment.js";
 import uploadConfig from "../config/upload.js";
@@ -73,13 +74,17 @@ const createJob = async ({ email, name, rows, errorRate, status }, index, userId
     const fileHash = await storeCsv({ rows, errorRate, seed: index + 1 });
     const createdAt = new Date(FIRST_JOB_DATE + index * DAY_MS);
     const startedAt = new Date(createdAt.getTime() + SECOND_MS);
+    const lockedBy = status === "queued" ? null : randomUUID();
     const job = await importJobModel.create({
         userId: userIds.get(email),
         fileHash,
         originalFilename: `${name}.csv`,
         createdAt,
         updatedAt: createdAt,
-        ...(status === "queued" ? {} : { status: "processing", startedAt, updatedAt: startedAt }),
+        ...(status === "queued" ? {} : {
+            status: "processing", startedAt, updatedAt: startedAt,
+            lockedBy, lockedUntil: new Date(Date.now() + 60_000), heartbeatAt: new Date(), attemptCount: 1,
+        }),
         // Interrupted after the counting pass, before the first batch.
         ...(status === "processing" ? { totalRows: rows } : {}),
     }, { silent: true });
