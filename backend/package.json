@@ -13,7 +13,8 @@
     "db:migrate": "node migrations/run.js",
     "seed:csv": "node seeds/generateCsv.js",
     "seed:db": "node --import ./seeds/seedEnv.js migrations/run.js && node seeds/seedDb.js",
-    "test": "node --test"
+    "test": "node --test",
+    "test:coverage": "node scripts/coverage.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
