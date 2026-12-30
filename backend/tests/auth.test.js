@@ -10,6 +10,7 @@ import migration from "../migrations/001-create-import-schema.js";
 import addOriginalFilename from "../migrations/002-add-import-original-filename.js";
 import addJobLifecycle from "../migrations/003-add-import-job-lifecycle.js";
 import protectFinalStatus from "../migrations/004-protect-final-import-status.js";
+import addWorkerLeases from "../migrations/005-add-worker-leases.js";
 
 db.options.logging = false;
 let server;
@@ -42,6 +43,7 @@ before(async () => {
         await addOriginalFilename.up({ sequelize: db, transaction });
         await addJobLifecycle.up({ sequelize: db, transaction });
         await protectFinalStatus.up({ sequelize: db, transaction });
+        await addWorkerLeases.up({ sequelize: db, transaction });
     });
     const app = express();
     app.use(express.json());
